@@ -52,7 +52,7 @@ WG_MTU=1280                    # = tunnel.DefaultMTU клиента
 CLIENT_LISTEN="127.0.0.1:9000" # = -listen клиента по умолчанию, Endpoint клиентского WG
 SYSCTL_FILE="/etc/sysctl.d/99-free-turn-proxy.conf"
 
-REPO="hackdiaz-dev/free-turn-proxy"
+REPO="purkalolka/free-turn-proxy"
 IMAGE="ghcr.io/$REPO"
 RELEASES_URL="https://github.com/$REPO/releases"
 
@@ -732,7 +732,10 @@ docker_apply() {
         || fail docker_failed "docker run $ref"
 }
 
-_dl() { curl -fsSL --connect-timeout 15 --max-time 300 -o "$2" "$1"; }
+_dl() {
+    curl -fsSL --connect-timeout 15 --retry 2 --retry-delay 2 \
+        --speed-limit 1024 --speed-time 60 --max-time 300 -o "$2" "$1"
+}
 
 # Свой бинарь (отладка ядра из приложения): без сети и checksums, ставится как есть.
 binary_local() {
