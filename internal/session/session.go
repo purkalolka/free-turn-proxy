@@ -5,15 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/samosvalishe/free-turn-proxy/internal/captchasolver"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/samosvalishe/free-turn-proxy/internal/client/dnsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
-	"github.com/samosvalishe/free-turn-proxy/internal/provider"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/vk"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/tcprelay"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/udprelay"
@@ -31,9 +32,9 @@ const (
 	PhaseIdle       Phase = "idle"
 	PhaseConnecting Phase = "connecting"
 	PhaseConnected  Phase = "connected"
-	// PhaseCaptcha - ожидание ручного ввода captcha пользователем.
-	PhaseCaptcha Phase = "captcha"
-	PhaseError   Phase = "error"
+	// PhaseAuthRequired - ожидание входа в учётную запись VK пользователем.
+	PhaseAuthRequired Phase = "auth_required"
+	PhaseError        Phase = "error"
 )
 
 var (
@@ -90,21 +91,14 @@ func (o Options) withDefaults() Options {
 }
 
 type Deps struct {
-	Logger        logx.Logger
-	Observer      Observer
-	Solver        vk.ManualSolverFunc
-	CaptchaActive func() bool
+	WorkspaceCaptcha func(net.Dialer) captchasolver.Solver
+	Logger           logx.Logger
+	Observer         Observer
+	VKAccount        *vk.Account
+	AuthPending      func() bool
 	// LocalPipe подменяет локальный UDP-сокет прямым каналом в памяти.
 	LocalPipe net.PacketConn
-	// RouteCallback, если задан, заменяет собой авто-создание routemgr по
-	// cfg.Routes: хосту с embedded-туннелем (десктоп) нужны host-route
-	// исключения для TURN так же, как proxy-режиму, но менеджер должен
-	// узнать шлюз ДО того, как хост поднимет маршруты самого туннеля -
-	// иначе discoverGateway() увидит уже подменённый default route. Обычный
-	// путь (mobile: cfg.Routes && !cfg.Tunnel.Enabled()) не трогаем - там
-	// изоляция трафика приложения от своего же VPN и так на стороне ОС.
-	RouteCallback func(net.IP)
-	Options       Options
+	Options   Options
 }
 
 // Snapshot - моментальный снимок состояния сессии для UI.
@@ -149,8 +143,16 @@ func New(cfg *config.Client, deps Deps) (*Session, error) {
 	if deps.Logger == nil {
 		deps.Logger = logx.Nop()
 	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return nil, fmt.Errorf("session diagnostic ID: %w", err)
+	}
+	deps.Logger = logx.WithPrefix(deps.Logger, "[session="+id.String()+"] ")
 
-	total := cfg.TURN.N * max(len(cfg.VK.Links), 1)
+	total := cfg.TURN.N
+	if cfg.Provider.Name != config.ProviderDirect {
+		total *= max(len(cfg.VK.Links), 1)
+	}
 
 	s := &Session{
 		cfg:         cfg,
@@ -173,6 +175,11 @@ func (s *Session) Run(ctx context.Context) (err error) {
 	if !s.started.CompareAndSwap(false, true) {
 		return ErrAlreadyRun
 	}
+	startedAt := time.Now()
+	s.deps.Logger.Infof("lifecycle start mode=%s streams=%d", s.cfg.Proxy.Mode, s.total)
+	defer func() {
+		s.deps.Logger.Infof("lifecycle stop elapsed=%s error=%v", time.Since(startedAt).Truncate(time.Millisecond), err)
+	}()
 	s.publish(&statusInfo{phase: PhaseConnecting, total: s.total}, true)
 	defer func() {
 		if err != nil {
@@ -184,25 +191,30 @@ func (s *Session) Run(ctx context.Context) (err error) {
 
 	log := s.deps.Logger
 	dnsdial.SetLogger(log)
-	if s.cfg.DNS.Servers != nil {
+
+	if len(s.cfg.DNS.Servers) > 0 {
 		dnsdial.SetUDPDNSServers(s.cfg.DNS.Servers)
 		log.Infof("[DNS] using custom UDP servers: %v", s.cfg.DNS.Servers)
+	} else {
+		dnsdial.ResetUDPDNSServers()
 	}
 	appDialer := dnsdial.AppDialer(s.cfg.DNS.Mode)
 	dnsdial.InstallGlobalResolver(s.cfg.DNS.Mode)
 
-	prov, err := buildProvider(s.cfg, appDialer, &s.connected, s.deps.Solver, log, s.total)
+	peer, err := resolvePeerUDP(ctx, appDialer.Resolver, s.cfg.Proxy.Peer)
+	if err != nil {
+		return fmt.Errorf("resolve peer addr: %w", err)
+	}
+
+	auth, dial, closeAcc, err := s.link(appDialer, peer)
 	if err != nil {
 		return fmt.Errorf("provider init: %w", err)
 	}
-	log.Infof("provider=%s", prov.Name())
+	if closeAcc != nil {
+		defer closeAcc()
+	}
 	if s.cfg.Obf.Enabled() {
 		log.Infof("OBF profile=%s: peer server must use matching -obf-profile and -obf-key", s.cfg.Obf.Profile)
-	}
-
-	peer, err := net.ResolveUDPAddr("udp", s.cfg.Proxy.Peer)
-	if err != nil {
-		return fmt.Errorf("resolve peer addr: %w", err)
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -219,7 +231,7 @@ func (s *Session) Run(ctx context.Context) (err error) {
 		}
 	}
 	bg.Go(guard(func() {
-		wake.New().Watch(runCtx, wakeTick, wakeThreshold, func(gap time.Duration) {
+		wake.Watch(runCtx, wakeTick, wakeThreshold, func(gap time.Duration) {
 			log.Warnf("device slept for %s - checking TURN allocations", gap.Truncate(time.Second))
 			s.Wake()
 		})
@@ -231,7 +243,7 @@ func (s *Session) Run(ctx context.Context) (err error) {
 		watchdogErr = s.watch(runCtx, cancel)
 	}))
 
-	relayErr := s.runRelayLoop(runCtx, prov, peer)
+	relayErr := s.relayLoop(runCtx, func(ctx context.Context) error { return s.relay(ctx, auth, dial, peer) })
 	stopped := runCtx.Err() != nil
 	cancel()
 	bg.Wait()
@@ -245,25 +257,30 @@ func (s *Session) Run(ctx context.Context) (err error) {
 	return watchdogErr
 }
 
-func (s *Session) runRelayLoop(ctx context.Context, prov provider.Provider, peer *net.UDPAddr) error {
-	return s.relayLoop(ctx, func(ctx context.Context) error { return s.relay(ctx, prov, peer) })
-}
-
 func (s *Session) relayLoop(ctx context.Context, attempt func(context.Context) error) error {
 	log := s.deps.Logger
-	for {
+	for generation := uint64(1); ; generation++ {
+		startedAt := time.Now()
+		log.Infof("relay start generation=%d", generation)
 		attemptCtx, attemptCancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- safego.Call(log, func() error { return attempt(attemptCtx) }) }()
 
 		var err error
+		reason := "finished"
 		select {
 		case err = <-done:
 		case <-s.reconnectCh:
+			reason = "reconnect"
 			attemptCancel()
 			err = <-done
 		}
 		attemptCancel()
+		if ctx.Err() != nil {
+			reason = "cancelled"
+		}
+		log.Infof("relay stop generation=%d reason=%s elapsed=%s error=%v", generation, reason,
+			time.Since(startedAt).Truncate(time.Millisecond), err)
 
 		if ctx.Err() != nil {
 			return err
@@ -275,8 +292,7 @@ func (s *Session) relayLoop(ctx context.Context, attempt func(context.Context) e
 }
 
 // Wake сообщает о подозрении на сон или смену сети. Рецикл не мгновенный: сначала
-// watchWake проверяет, молчит ли канал - пересоздание живых аллокаций стоит похода в VK
-// за реквизитами и решения капчи.
+// watchWake проверяет, молчит ли канал - пересоздание живых аллокаций стоит нового похода в VK.
 func (s *Session) Wake() {
 	select {
 	case s.wakeCh <- struct{}{}:
@@ -310,7 +326,7 @@ func (s *Session) watchWake(ctx context.Context) {
 
 func (s *Session) wakeNeedsRecycle(ctx context.Context) bool {
 	log := s.deps.Logger
-	// Подключение ещё идёт: рецикл отменил бы перебор реквизитов и решение капчи.
+	// Подключение ещё идёт: рецикл прервал бы получение реквизитов и авторизацию.
 	if s.connected.Load() == 0 {
 		log.Warnf("wake: сессия ещё поднимается - рецикл пропущен")
 		return false
@@ -335,8 +351,37 @@ func (s *Session) wakeNeedsRecycle(ctx context.Context) bool {
 		log.Warnf("wake: канал жив (+%d B за %s) - рецикл не нужен", after-before, s.opts.WakeProbeWindow)
 		return false
 	}
+	if s.connected.Load() == 0 || s.authActive() {
+		log.Warnf("wake: сессия уже переподключается или ждёт авторизацию - рецикл пропущен")
+		return false
+	}
 	log.Warnf("wake: тишина %s - рецикл TURN-аллокаций", s.opts.WakeProbeWindow)
 	return true
+}
+
+func resolvePeerUDP(ctx context.Context, r *net.Resolver, raw string) (*net.UDPAddr, error) {
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil {
+		r = net.DefaultResolver
+	}
+	port, err := r.LookupPort(ctx, "udp", portStr)
+	if err != nil {
+		return nil, err
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return &net.UDPAddr{IP: ip, Port: port}, nil
+	}
+	ips, err := r.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no IP addresses for %q", host)
+	}
+	return &net.UDPAddr{IP: ips[0].IP, Port: port, Zone: ips[0].Zone}, nil
 }
 
 // Snapshot возвращает текущий снимок состояния сессии.
@@ -367,8 +412,11 @@ func (s *Session) publish(next *statusInfo, force bool) {
 	}
 }
 
-func (s *Session) captchaActive() bool {
-	return s.deps.CaptchaActive != nil && s.deps.CaptchaActive()
+func (s *Session) authActive() bool {
+	if s.deps.AuthPending != nil && s.deps.AuthPending() {
+		return true
+	}
+	return s.deps.VKAccount != nil && s.deps.VKAccount.AuthPending()
 }
 
 // watch публикует стадию подключения и следит за ConnectTimeout.
@@ -389,9 +437,9 @@ func (s *Session) watch(ctx context.Context, cancel context.CancelFunc) error {
 				everConnected = true
 			}
 
-			if s.captchaActive() {
+			if s.authActive() {
 				deadline = time.Now().Add(s.opts.ConnectTimeout)
-				s.setStatus(PhaseCaptcha, n, "")
+				s.setStatus(PhaseAuthRequired, n, "")
 				continue
 			}
 
@@ -409,19 +457,12 @@ func (s *Session) watch(ctx context.Context, cancel context.CancelFunc) error {
 	}
 }
 
-func (s *Session) relay(ctx context.Context, prov provider.Provider, peer *net.UDPAddr) error {
+func (s *Session) relay(ctx context.Context, auth udprelay.AuthHandler, dial udprelay.DialFunc, peer *net.UDPAddr) error {
 	log := s.deps.Logger
-	getCreds := udprelay.GetCredsFunc(func(ctx context.Context, streamID int) (string, string, []string, error) {
-		c, err := prov.GetCredentials(ctx, streamID)
-		if err != nil {
-			return "", "", nil, err
-		}
-		return c.User, c.Pass, c.ServerAddrs, nil
-	})
 
-	// host-route для IP TURN-серверов в обход VPN-туннеля.
-	routeCallback := s.deps.RouteCallback
-	if routeCallback == nil && s.cfg.Routes && !s.cfg.Tunnel.Enabled() {
+	// host-route до TURN-серверов (в direct - до peer) в обход VPN-туннеля.
+	var routeCallback func(net.IP)
+	if s.cfg.Routes && !s.cfg.Tunnel.Enabled() {
 		rm, rmErr := routemgr.New(log)
 		if rmErr != nil {
 			log.Warnf("route manager disabled: %v", rmErr)
@@ -435,12 +476,12 @@ func (s *Session) relay(ctx context.Context, prov provider.Provider, peer *net.U
 	}
 
 	if s.cfg.Proxy.Mode == config.ProxyModeTCP {
-		return s.relayTCP(ctx, prov, getCreds, peer, routeCallback)
+		return s.relayTCP(ctx, auth, dial, peer, routeCallback)
 	}
-	return s.relayUDP(ctx, prov, getCreds, peer, routeCallback)
+	return s.relayUDP(ctx, auth, dial, peer, routeCallback)
 }
 
-func (s *Session) relayUDP(ctx context.Context, prov provider.Provider, getCreds udprelay.GetCredsFunc, peer *net.UDPAddr, routeCallback func(net.IP)) error {
+func (s *Session) relayUDP(ctx context.Context, auth udprelay.AuthHandler, dial udprelay.DialFunc, peer *net.UDPAddr, routeCallback func(net.IP)) error {
 	log := s.deps.Logger
 	local, err := s.localConn(ctx)
 	if err != nil {
@@ -451,45 +492,38 @@ func (s *Session) relayUDP(ctx context.Context, prov provider.Provider, getCreds
 	}
 
 	dialer := &dtlsdial.Dialer{
-		HandshakeTimeout:    s.opts.UDPHandshakeTimeout,
-		HandshakeSem:        make(chan struct{}, s.opts.HandshakeConcurrency),
-		ExpectedFingerprint: s.cfg.DTLSFingerprint,
+		HandshakeTimeout: s.opts.UDPHandshakeTimeout,
+		HandshakeSem:     make(chan struct{}, s.opts.HandshakeConcurrency),
 	}
 	params := &udprelay.Params{
-		Host:         s.cfg.TURN.Host,
-		Port:         s.cfg.TURN.Port,
-		TransportUDP: s.cfg.TURN.TransportUDP,
+		Dial:         dial,
 		Profile:      string(s.cfg.Obf.Profile),
 		ObfKey:       s.cfg.Obf.Key,
 		ObfTiming:    s.cfg.Obf.Timing,
-		GetCreds:     getCreds,
 		ClientID:     s.cfg.ClientID,
 		TrafficStats: s.trafficStats(),
 	}
-	return udprelay.Run(ctx, dialer, prov, log, &s.connected, routeCallback, params, peer, local, s.total)
+	return udprelay.Run(ctx, dialer, auth, log, &s.connected, routeCallback, params, peer, local, s.total)
 }
 
-func (s *Session) relayTCP(ctx context.Context, prov provider.Provider, getCreds udprelay.GetCredsFunc, peer *net.UDPAddr, routeCallback func(net.IP)) error {
+func (s *Session) relayTCP(ctx context.Context, auth udprelay.AuthHandler, dial udprelay.DialFunc, peer *net.UDPAddr, routeCallback func(net.IP)) error {
 	deps := &tcprelay.Deps{
 		DTLSDialer: &dtlsdial.Dialer{
-			HandshakeTimeout:    s.opts.TCPHandshakeTimeout,
-			HandshakeSem:        make(chan struct{}, s.opts.HandshakeConcurrency),
-			ExpectedFingerprint: s.cfg.DTLSFingerprint,
+			HandshakeTimeout: s.opts.TCPHandshakeTimeout,
+			HandshakeSem:     make(chan struct{}, s.opts.HandshakeConcurrency),
 		},
-		Auth:             prov,
+		Auth:             auth,
 		Log:              s.deps.Logger,
 		ConnectedStreams: &s.connected,
 		OnTURNServer:     routeCallback,
 		Recycle:          s.recycleCh,
 	}
 	params := &tcprelay.Params{
-		Host:         s.cfg.TURN.Host,
-		Port:         s.cfg.TURN.Port,
-		TransportUDP: s.cfg.TURN.TransportUDP,
+		Bond:         s.cfg.Proxy.Bond,
+		Dial:         dial,
 		Profile:      string(s.cfg.Obf.Profile),
 		ObfKey:       s.cfg.Obf.Key,
 		ObfTiming:    s.cfg.Obf.Timing,
-		GetCreds:     getCreds,
 		KCPProfile:   s.cfg.KCP.Profile,
 		ClientID:     s.cfg.ClientID,
 		TrafficStats: s.trafficStats(),

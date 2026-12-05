@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	amtun "github.com/amnezia-vpn/amneziawg-go/v3/tun"
-
 	"github.com/samosvalishe/free-turn-proxy/internal/config"
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
 	"github.com/samosvalishe/free-turn-proxy/internal/netconn"
@@ -168,6 +166,7 @@ func StartTunnel(configJSON string, tunFD int) error {
 		awg.CloseTUNFD(tunFD)
 		return errors.New("already running")
 	}
+	waitFinishingLocked()
 	return startLocked(configJSON, tunFD, true)
 }
 
@@ -177,58 +176,6 @@ func checkTunFD(fd int) error {
 		return fmt.Errorf("bad tun fd %d", fd)
 	}
 	return nil
-}
-
-// StartTunnelDevice - десктопный аналог StartTunnel: вместо чужого fd
-// (Android/iOS) хост уже создал настоящий tun.Device (Windows: wintun-адаптер
-// создаётся по имени, там нечего открывать из дескриптора). На ошибке
-// устройство закрывается здесь - хосту не нужно закрывать его самому.
-//
-// routeCallback - опциональные host-route исключения для TURN-трафика (см.
-// session.Deps.RouteCallback): на десктопе, в отличие от Android/iOS, ничто
-// на уровне ОС не отделяет трафик самого процесса от его же VPN-туннеля,
-// поэтому исключения обязателен, если тут проложен default-route через
-// туннель. Хост должен успеть определить исходный gateway ДО вызова этой
-// функции - к моменту, когда сессия внутри попросит колбэк, маршруты самого
-// туннеля уже стоят.
-func StartTunnelDevice(configJSON string, tunDev amtun.Device, routeCallback func(net.IP)) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if current.Load() != nil {
-		tunDev.Close()
-		return errors.New("already running")
-	}
-	return startLockedDevice(configJSON, tunDev, routeCallback)
-}
-
-func startLockedDevice(configJSON string, tunDev amtun.Device, routeCallback func(net.IP)) error {
-	ownDev := true
-	defer func() {
-		if ownDev {
-			tunDev.Close()
-		}
-	}()
-
-	cfg, logger, parts, tunCfg, err := prepareStart(configJSON, true)
-	if err != nil {
-		return err
-	}
-	if parts == nil {
-		return ErrTunnelRequiresStartTunnel
-	}
-	devBackend, ok := parts.backend.(tunnel.DeviceBackend)
-	if !ok {
-		parts.close()
-		return fmt.Errorf("tunnel backend %T does not support device-based startup", parts.backend)
-	}
-
-	ownDev = false // UpWithDevice забирает владение устройством
-	if err := devBackend.UpWithDevice(tunCfg, tunDev); err != nil {
-		parts.close()
-		return err
-	}
-
-	return finishStart(cfg, logger, parts, routeCallback)
 }
 
 const directHandshakeStale = 180 * time.Second
@@ -243,6 +190,7 @@ func StartDirectTunnel(wgText string, mtu int, tunFD int) error {
 		awg.CloseTUNFD(tunFD)
 		return errors.New("already running")
 	}
+	waitFinishingLocked()
 
 	cfg, err := directConfig(wgText, mtu)
 	if err != nil {
@@ -319,8 +267,12 @@ func (l *live) fillRatesAt(s *Snapshot, now time.Time) {
 	defer l.rateMu.Unlock()
 
 	if dt := now.Sub(l.prevAt).Seconds(); !l.prevAt.IsZero() && dt > 0 {
-		s.TxRate = int64(math.Round(float64(s.TxTotal-l.prevTx) / dt))
-		s.RxRate = int64(math.Round(float64(s.RxTotal-l.prevRx) / dt))
+		if dTx := s.TxTotal - l.prevTx; dTx > 0 {
+			s.TxRate = int64(math.Round(float64(dTx) / dt))
+		}
+		if dRx := s.RxTotal - l.prevRx; dRx > 0 {
+			s.RxRate = int64(math.Round(float64(dRx) / dt))
+		}
 	}
 	l.prevTx, l.prevRx, l.prevAt = s.TxTotal, s.RxTotal, now
 }

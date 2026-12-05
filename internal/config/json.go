@@ -43,6 +43,7 @@ type turnJSON struct {
 }
 
 type proxyJSON struct {
+	Bond   bool   `json:"bond,omitempty"`
 	Mode   string `json:"mode"`
 	Listen string `json:"listen"`
 }
@@ -50,7 +51,6 @@ type proxyJSON struct {
 type vkJSON struct {
 	Links          []string `json:"links"`
 	StreamsPerCred int      `json:"streamsPerCred"`
-	ManualCaptcha  bool     `json:"manualCaptcha"`
 	Platform       string   `json:"platform"`
 }
 
@@ -118,49 +118,7 @@ func ParseClientJSON(data []byte, overlayURI string) (*Client, error) {
 }
 
 func defaultClientJSON() ClientJSON {
-	return clientJSONFromRaw(defaultRaw())
-}
-
-// ClientJSONFromLink собирает configJSON для мобильного хоста из share-ссылки
-// freeturn:// и ссылки на звонок VK. clientID используется, только если в самой
-// ссылке нет cid.
-func ClientJSONFromLink(link, vkLink, clientID string) (string, error) {
-	u, err := uri.Parse(strings.TrimSpace(link))
-	if err != nil {
-		return "", fmt.Errorf("failed to parse freeturn:// URI: %w", err)
-	}
-	vkLink = strings.TrimSpace(vkLink)
-	if vkLink == "" {
-		return "", fmt.Errorf("vk call link is required")
-	}
-
 	r := defaultRaw()
-	r.Transport = TransportTCP
-	r.N = 12
-	r.StreamsPerCred = 12
-	r.ClientID = clientID
-	r.applyURI(u)
-	r.Links = vkLink
-	r.Platform = string(PlatformMobile)
-
-	b, err := json.Marshal(clientJSONFromRaw(r))
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
-}
-
-func splitCSV(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func clientJSONFromRaw(r raw) ClientJSON {
 	return ClientJSON{
 		Peer:     r.Peer,
 		ClientID: r.ClientID,
@@ -176,9 +134,7 @@ func clientJSONFromRaw(r raw) ClientJSON {
 		Proxy: proxyJSON{Mode: r.Mode, Listen: r.Listen},
 		KCP:   kcpJSONFrom(r.KCP),
 		VK: vkJSON{
-			Links:          splitCSV(r.Links),
 			StreamsPerCred: r.StreamsPerCred,
-			ManualCaptcha:  r.ManualCaptcha,
 			Platform:       r.Platform,
 		},
 		Obf: obfJSON{
@@ -186,7 +142,7 @@ func clientJSONFromRaw(r raw) ClientJSON {
 			Key:      r.ObfKey,
 			TimingMs: int(r.ObfTiming / time.Millisecond),
 		},
-		DNS: dnsJSON{Mode: r.DNSMode, Servers: splitCSV(r.DNSServers)},
+		DNS: dnsJSON{Mode: r.DNSMode},
 		Log: logJSON{Debug: r.Debug},
 		Tunnel: tunnelJSON{
 			Mode:   r.TunnelMode,
@@ -210,13 +166,13 @@ func (j ClientJSON) toRaw() raw {
 		StreamsPerCred: j.VK.StreamsPerCred,
 		Transport:      j.TURN.Transport,
 		Mode:           j.Proxy.Mode,
+		Bond:           j.Proxy.Bond,
 
 		ObfProfile: j.Obf.Profile,
 		ObfKey:     j.Obf.Key,
 		ObfTiming:  time.Duration(j.Obf.TimingMs) * time.Millisecond,
 
-		ManualCaptcha: j.VK.ManualCaptcha,
-		Platform:      j.VK.Platform,
+		Platform: j.VK.Platform,
 
 		DNSMode:    j.DNS.Mode,
 		DNSServers: strings.Join(j.DNS.Servers, ","),

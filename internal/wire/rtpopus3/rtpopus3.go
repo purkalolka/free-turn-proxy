@@ -7,13 +7,12 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	mrand "math/rand/v2"
 	"sync"
 	"time"
 
-	"github.com/samosvalishe/free-turn-proxy/internal/wire/replay"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -81,11 +80,11 @@ type Conn struct {
 	startTime time.Time
 
 	mu        sync.Mutex
+	rng       *mrand.Rand
 	counter   uint64
 	seq       uint16
 	timestamp uint32
 	tcc       uint16
-	replay    *replay.Filter
 
 	audioState      audioState
 	pktsInState     int
@@ -106,15 +105,20 @@ func NewConnFromState(state *State, isServer bool) (*Conn, error) {
 	if state == nil {
 		return nil, errors.New("rtpopus3:nil state")
 	}
-	c := &Conn{
-		state:           state,
-		startTime:       time.Now(),
-		audioState:      stateSpeech,
-		nextStateSwitch: speechMinPkts + randRange(speechMaxPkts-speechMinPkts+1),
-		nextGapAt:       gapIntervalMin + randRange(gapIntervalMax-gapIntervalMin+1),
-		gapSize:         gapSizeMin + randRange(gapSizeMax-gapSizeMin+1),
-		replay:          replay.NewFilter(),
+	var seed [32]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return nil, fmt.Errorf("rtpopus3:rng seed: %w", err)
 	}
+	c := &Conn{
+		state:      state,
+		startTime:  time.Now(),
+		audioState: stateSpeech,
+		rng:        mrand.New(mrand.NewChaCha8(seed)), //nolint:gosec // ChaCha8 с сидом из crypto/rand: нужен поток, а не разовое значение
+	}
+	c.nextStateSwitch = speechMinPkts + c.rng.IntN(speechMaxPkts-speechMinPkts+1)
+	c.nextGapAt = gapIntervalMin + c.rng.IntN(gapIntervalMax-gapIntervalMin+1)
+	c.gapSize = gapSizeMin + c.rng.IntN(gapSizeMax-gapSizeMin+1)
+
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return nil, fmt.Errorf("rtpopus3:rand init: %w", err)
@@ -134,7 +138,7 @@ func NewConnFromState(state *State, isServer bool) (*Conn, error) {
 	if _, err := rand.Read(cb[:]); err != nil {
 		return nil, fmt.Errorf("rtpopus3:counter rand: %w", err)
 	}
-	c.counter = binary.BigEndian.Uint64(cb[:]) & 0x00FFFFFFFFFFFFFF
+	c.counter = binary.BigEndian.Uint64(cb[:])
 	return c, nil
 }
 
@@ -142,19 +146,8 @@ func (*Conn) HeaderLen() int    { return headerLen }
 func (*Conn) Overhead() int     { return overhead }
 func (*Conn) MaxWire(n int) int { return overhead + n }
 
-func randRange(n int) int {
-	if n <= 0 {
-		return 0
-	}
-	var b [1]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("rtpopus3:rand: " + err.Error())
-	}
-	return int(b[0]) % n
-}
-
-func pickTsStep() uint32 {
-	r := randRange(256)
+func (c *Conn) pickTsStep() uint32 {
+	r := c.rng.IntN(256)
 	switch {
 	case r < 10:
 		return tsStep10ms
@@ -173,19 +166,19 @@ func (c *Conn) updateAudioState() bool {
 	c.pktsInState = 0
 	if c.audioState == stateSilence {
 		c.audioState = stateSpeech
-		c.nextStateSwitch = speechMinPkts + randRange(speechMaxPkts-speechMinPkts+1)
+		c.nextStateSwitch = speechMinPkts + c.rng.IntN(speechMaxPkts-speechMinPkts+1)
 		return true
 	}
 	c.audioState = stateSilence
-	c.nextStateSwitch = silenceMinPkts + randRange(silenceMaxPkts-silenceMinPkts+1)
+	c.nextStateSwitch = silenceMinPkts + c.rng.IntN(silenceMaxPkts-silenceMinPkts+1)
 	return false
 }
 
 func (c *Conn) audioLevel() byte {
 	if c.audioState == stateSpeech {
-		return 0x80 | byte(20+randRange(31)) //nolint:gosec // level 20..50, fits byte
+		return 0x80 | byte(20+c.rng.IntN(31)) //nolint:gosec // level 20..50, fits byte
 	}
-	return byte(100 + randRange(28)) //nolint:gosec // level 100..127, fits byte
+	return byte(100 + c.rng.IntN(28)) //nolint:gosec // level 100..127, fits byte
 }
 
 func (c *Conn) computeSeq() uint16 {
@@ -196,8 +189,8 @@ func (c *Conn) computeSeq() uint16 {
 		return seq
 	}
 	c.seq += uint16(c.gapSize) //nolint:gosec // gapSize 1..3
-	c.nextGapAt = gapIntervalMin + randRange(gapIntervalMax-gapIntervalMin+1)
-	c.gapSize = gapSizeMin + randRange(gapSizeMax-gapSizeMin+1)
+	c.nextGapAt = gapIntervalMin + c.rng.IntN(gapIntervalMax-gapIntervalMin+1)
+	c.gapSize = gapSizeMin + c.rng.IntN(gapSizeMax-gapSizeMin+1)
 	return seq
 }
 
@@ -208,27 +201,13 @@ func (c *Conn) absSendTime() uint32 {
 	return uint32(sec)<<18 | uint32(frac) //nolint:gosec // sec<64, frac<2^18: укладывается в 24 бита
 }
 
-func (c *Conn) WrapInto(dst, payload []byte) (int, error) {
-	if len(dst) < overhead+len(payload) {
-		return 0, errors.New("rtpopus3:dst buffer too small")
-	}
-	copy(dst[headerLen:], payload)
-	return c.WrapInPlace(dst, len(payload))
-}
-
-// WrapInPlace кодирует plaintext из buf[HeaderLen:HeaderLen+plainLen] на месте.
-func (c *Conn) WrapInPlace(buf []byte, plainLen int) (int, error) {
-	wireLen := overhead + plainLen
-	if len(buf) < wireLen {
-		return 0, errors.New("rtpopus3:dst buffer too small")
-	}
-
+func (c *Conn) writeHeader(buf []byte) (nonce, aad []byte) {
 	c.mu.Lock()
 	marker := c.updateAudioState()
 	level := c.audioLevel()
 	seq := c.computeSeq()
 	ts := c.timestamp
-	c.timestamp += pickTsStep()
+	c.timestamp += c.pickTsStep()
 	tcc := c.tcc
 	c.tcc++
 	ctr := c.counter
@@ -260,25 +239,45 @@ func (c *Conn) WrapInPlace(buf []byte, plainLen int) (int, error) {
 	copy(buf[28:32], c.sessionID[:])
 	binary.BigEndian.PutUint64(buf[32:headerLen], ctr)
 
-	nonce := buf[28:headerLen]
-	aad := buf[:headerLen]
-	c.state.aead.Seal(buf[headerLen:headerLen], nonce, buf[headerLen:headerLen+plainLen], aad)
+	return buf[28:headerLen], buf[:headerLen]
+}
+
+func (c *Conn) WrapInto(dst, payload []byte) (int, error) {
+	wireLen := overhead + len(payload)
+	if len(dst) < wireLen {
+		return 0, errors.New("rtpopus3:dst buffer too small")
+	}
+	nonce, aad := c.writeHeader(dst)
+	c.state.aead.Seal(dst[headerLen:headerLen], nonce, payload, aad)
 	return wireLen, nil
 }
 
-func (c *Conn) Unwrap(wire, dst []byte) (int, error) {
-	plain, err := c.UnwrapInPlace(wire)
-	if err != nil {
-		return 0, err
-	}
-	if len(plain) > len(dst) {
+func (c *Conn) WrapInPlace(buf []byte, plainLen int) (int, error) {
+	if plainLen < 0 || len(buf) < overhead+plainLen {
 		return 0, errors.New("rtpopus3:dst buffer too small")
 	}
-	copy(dst[:len(plain)], plain)
+	nonce, aad := c.writeHeader(buf)
+	c.state.aead.Seal(buf[headerLen:headerLen], nonce, buf[headerLen:headerLen+plainLen], aad)
+	return overhead + plainLen, nil
+}
+
+func (c *Conn) Unwrap(wire, dst []byte) (int, error) {
+	if len(wire) < overhead {
+		return 0, errors.New("rtpopus3:packet too short")
+	}
+	if len(dst) < len(wire)-overhead {
+		return 0, errors.New("rtpopus3:dst buffer too small")
+	}
+	nonce := wire[28:headerLen]
+	aad := wire[:headerLen]
+	ct := wire[headerLen:]
+	plain, err := c.state.aead.Open(dst[:0], nonce, ct, aad)
+	if err != nil {
+		return 0, fmt.Errorf("rtpopus3:AEAD open: %w", err)
+	}
 	return len(plain), nil
 }
 
-// UnwrapInPlace декодирует wire на месте, возвращая subslice plaintext внутри него.
 func (c *Conn) UnwrapInPlace(wire []byte) ([]byte, error) {
 	if len(wire) < overhead {
 		return nil, errors.New("rtpopus3:packet too short")
@@ -287,43 +286,9 @@ func (c *Conn) UnwrapInPlace(wire []byte) ([]byte, error) {
 	aad := wire[:headerLen]
 	ct := wire[headerLen:]
 
-	ctr := binary.BigEndian.Uint64(nonce[4:12])
-	if c.replay != nil && !c.replay.Check(ctr) {
-		return nil, errors.New("rtpopus3:replay or duplicate packet")
-	}
-
 	plain, err := c.state.aead.Open(ct[:0], nonce, ct, aad)
 	if err != nil {
 		return nil, fmt.Errorf("rtpopus3:AEAD open: %w", err)
 	}
-
-	if c.replay != nil {
-		c.replay.Accept(ctr)
-	}
 	return plain, nil
-}
-
-func GenKeyHex() (string, error) {
-	key := make([]byte, KeyLen)
-	if _, err := rand.Read(key); err != nil {
-		return "", fmt.Errorf("rtpopus3:key gen: %w", err)
-	}
-	return hex.EncodeToString(key), nil
-}
-
-func DecodeKey(enabled bool, raw string) ([]byte, error) {
-	if !enabled {
-		return nil, nil
-	}
-	if raw == "" {
-		return nil, errors.New("-obf-profile != none requires -obf-key")
-	}
-	key, err := hex.DecodeString(raw)
-	if err != nil {
-		return nil, fmt.Errorf("-obf-key invalid hex: %w", err)
-	}
-	if len(key) != KeyLen {
-		return nil, fmt.Errorf("-obf-key must decode to %d bytes (got %d)", KeyLen, len(key))
-	}
-	return key, nil
 }

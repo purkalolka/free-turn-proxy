@@ -11,7 +11,6 @@ import (
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
-	"github.com/amnezia-vpn/amneziawg-go/v3/tun"
 
 	"github.com/samosvalishe/free-turn-proxy/internal/logx"
 	"github.com/samosvalishe/free-turn-proxy/internal/tunnel"
@@ -37,37 +36,22 @@ func New(deps Deps) *Backend {
 }
 
 func (b *Backend) Up(cfg *tunnel.Config, tunFD int) error {
-	tunDev, err := openTUN(tunFD)
-	if err != nil {
-		CloseTUNFD(tunFD)
-		return err
-	}
-	return b.upWithTUN(cfg, tunDev)
-}
-
-// UpWithDevice brings the tunnel up on an already-constructed tun.Device,
-// for hosts with no fd to hand over - wintun adapters on Windows are created
-// by name, not opened from a descriptor (see tun_windows.go upstream).
-func (b *Backend) UpWithDevice(cfg *tunnel.Config, tunDev tun.Device) error {
-	return b.upWithTUN(cfg, tunDev)
-}
-
-func (b *Backend) upWithTUN(cfg *tunnel.Config, tunDev tun.Device) error {
 	uapi, err := tunnel.UAPI(cfg)
 	if err != nil {
-		tunDev.Close()
+		CloseTUNFD(tunFD)
 		return err
 	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.dev != nil {
-		tunDev.Close()
+		CloseTUNFD(tunFD)
 		return errors.New("awg: tunnel is already up")
 	}
 
-	if BlockQUIC.Load() {
-		tunDev = &quicFilter{Device: tunDev}
+	tunDev, err := openTUN(tunFD)
+	if err != nil {
+		return err
 	}
 
 	bind := b.deps.Bind

@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/samosvalishe/free-turn-proxy/internal/provider/workspace"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/kcpmux"
 	"github.com/samosvalishe/free-turn-proxy/internal/tunnel"
 	"github.com/samosvalishe/free-turn-proxy/internal/uri"
@@ -26,23 +28,23 @@ type raw struct {
 	StreamsPerCred int
 	Transport      string
 	Mode           string
+	Bond           bool
 
 	ObfProfile string
 	ObfKey     string
 	ObfTiming  time.Duration
 	GenObfKey  bool
 
-	ManualCaptcha bool
+	VKCookiesFile string
 	Platform      string
 
 	DNSMode    string
 	DNSServers string
 
-	Debug           bool
-	ClientID        string
-	DTLSFingerprint string
-	SubURL          string
-	Routes          bool
+	Debug    bool
+	ClientID string
+	SubURL   string
+	Routes   bool
 
 	TunnelMode   string
 	TunnelConfig string
@@ -53,15 +55,10 @@ type raw struct {
 
 // applyURI применяет параметры freeturn:// поверх raw-опций.
 func (r *raw) applyURI(u *uri.Config) {
-	if u.Provider != "" {
-		r.Provider = u.Provider
-	}
-	if u.Transport != "" {
-		r.Transport = u.Transport
-	}
-	if u.Mode != "" {
-		r.Mode = u.Mode
-	}
+	override(&r.Provider, u.Provider)
+	override(&r.Transport, u.Transport)
+	override(&r.Mode, u.Mode)
+	r.Bond = r.Bond || u.Bond
 	if u.KCP != nil {
 		r.KCP = kcpmux.Profile{
 			NoDelay:    u.KCP.NoDelay,
@@ -80,36 +77,31 @@ func (r *raw) applyURI(u *uri.Config) {
 	if u.StreamsPerCred > 0 {
 		r.StreamsPerCred = u.StreamsPerCred
 	}
-	if u.ObfProfile != "" {
-		r.ObfProfile = u.ObfProfile
+	override(&r.ObfProfile, u.ObfProfile)
+	override(&r.ObfKey, u.ObfKey)
+
+	if u.ObfTimingMs > 0 && u.ObfProfile != "" && u.ObfProfile != string(ObfProfileNone) {
+		r.ObfTiming = time.Duration(u.ObfTimingMs) * time.Millisecond
 	}
-	if u.ObfKey != "" {
-		r.ObfKey = u.ObfKey
+
+	if u.VKLink != "" && r.Links == "" && r.Link == "" {
+		r.Links = u.VKLink
 	}
-	if u.Peer != "" {
-		r.Peer = u.Peer
-	}
-	if u.ClientID != "" {
-		r.ClientID = u.ClientID
-	}
-	if u.Listen != "" {
-		r.Listen = u.Listen
-	}
-	if u.DNSMode != "" {
-		r.DNSMode = u.DNSMode
-	}
-	if u.DNSServers != "" {
-		r.DNSServers = u.DNSServers
-	}
-	if u.ManualCaptcha {
-		r.ManualCaptcha = true
-	}
+	override(&r.Peer, u.Peer)
+	override(&r.ClientID, u.ClientID)
+	override(&r.Listen, u.Listen)
+	override(&r.DNSMode, u.DNSMode)
+	override(&r.DNSServers, u.DNSServers)
 	if u.WGConf != "" {
 		r.TunnelMode = "awg"
 		r.TunnelConfig = u.WGConf
 	}
-	if u.Fingerprint != "" {
-		r.DTLSFingerprint = u.Fingerprint
+}
+
+func override[T comparable](dst *T, v T) {
+	var zero T
+	if v != zero {
+		*dst = v
 	}
 }
 
@@ -127,6 +119,9 @@ func assemble(r raw) (*Client, error) {
 	n := r.N
 	if n <= 0 {
 		n = DefaultStreams
+		if r.Provider == ProviderDirect {
+			n = DefaultDirectStreams
+		}
 	}
 	platform := Platform(r.Platform)
 	if platform == "" {
@@ -135,6 +130,12 @@ func assemble(r raw) (*Client, error) {
 	tunnelMTU := r.TunnelMTU
 	if tunnelMTU <= 0 {
 		tunnelMTU = tunnel.DefaultMTU
+	}
+
+	links := normalizeVKLinks(r.Links, r.Link)
+	providerName := r.Provider
+	if providerName == ProviderVK && slices.ContainsFunc(links, workspace.IsInvite) {
+		providerName = ProviderWorkspace
 	}
 
 	c := &Client{
@@ -150,15 +151,16 @@ func assemble(r raw) (*Client, error) {
 			Timing:  r.ObfTiming,
 		},
 		Proxy: ProxyOpts{
+			Bond:   r.Bond,
 			Mode:   ProxyMode(r.Mode),
 			Listen: r.Listen,
 			Peer:   r.Peer,
 		},
-		Provider: ProviderOpts{Name: r.Provider},
+		Provider: ProviderOpts{Name: providerName},
 		VK: VKOpts{
-			Links:          normalizeVKLinks(r.Links, r.Link),
+			Links:          links,
 			StreamsPerCred: r.StreamsPerCred,
-			ManualCaptcha:  r.ManualCaptcha,
+			CookiesFile:    strings.TrimSpace(r.VKCookiesFile),
 			Platform:       platform,
 		},
 		DNS: DNSOpts{Mode: r.DNSMode},
@@ -169,10 +171,9 @@ func assemble(r raw) (*Client, error) {
 			Config: r.TunnelConfig,
 			MTU:    tunnelMTU,
 		},
-		ClientID:        r.ClientID,
-		SubURL:          r.SubURL,
-		Routes:          r.Routes,
-		DTLSFingerprint: r.DTLSFingerprint,
+		ClientID: r.ClientID,
+		SubURL:   r.SubURL,
+		Routes:   r.Routes,
 	}
 
 	if r.DNSServers != "" {
@@ -204,6 +205,10 @@ func normalizeVKLinks(links, link string) []string {
 	for _, item := range items {
 		item = strings.TrimSpace(item)
 		if item == "" {
+			continue
+		}
+		if workspace.IsInvite(item) {
+			out = append(out, item)
 			continue
 		}
 		parts := strings.Split(item, "join/")

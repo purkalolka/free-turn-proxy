@@ -1,11 +1,7 @@
 // Package tunnel предоставляет встроенный userspace WireGuard/AmneziaWG туннель.
 package tunnel
 
-import (
-	"time"
-
-	"github.com/amnezia-vpn/amneziawg-go/v3/tun"
-)
+import "time"
 
 // EndpointSinglePeer - маркер адреса пира для SinglePeerBind.
 const EndpointSinglePeer = "single-peer"
@@ -44,11 +40,4 @@ type Backend interface {
 // Rebinder реализует бэкенд с собственными сокетами
 type Rebinder interface {
 	Rebind() error
-}
-
-// DeviceBackend - бэкенд, который можно поднять на уже готовом tun.Device
-// вместо дескриптора. Нужен хостам без fd (Windows: wintun-адаптер создаётся
-// по имени, а не открывается из дескриптора).
-type DeviceBackend interface {
-	UpWithDevice(cfg *Config, tunDev tun.Device) error
 }

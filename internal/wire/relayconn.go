@@ -18,6 +18,15 @@ type RelayPacketConn struct {
 	Relay net.PacketConn
 	Peer  net.Addr
 	Codec Codec
+	// NoClose оставляет закрытие Relay внешнему владельцу (TURN Deallocate), прерывая чтения дедлайном.
+	NoClose bool
+}
+
+func (r *RelayPacketConn) dst(addr net.Addr) net.Addr {
+	if r.Peer != nil {
+		return r.Peer
+	}
+	return addr
 }
 
 func (r *RelayPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -33,20 +42,26 @@ func (r *RelayPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	}
 	defer relayBufPool.Put(bp)
 
-	n, addr, err := r.Relay.ReadFrom(buf[:cap(buf)])
-	if err != nil {
-		return 0, addr, err
+	for {
+		n, addr, err := r.Relay.ReadFrom(buf[:cap(buf)])
+		if err != nil {
+			return 0, addr, err
+		}
+		m, err := r.Codec.Unwrap(buf[:n], b)
+		if err != nil {
+			if r.Peer != nil {
+				continue
+			}
+			return 0, addr, err
+		}
+		return m, addr, nil
 	}
-	m, err := r.Codec.Unwrap(buf[:n], b)
-	if err != nil {
-		return 0, addr, err
-	}
-	return m, addr, nil
 }
 
-func (r *RelayPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
+func (r *RelayPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	peer := r.dst(addr)
 	if r.Codec == nil {
-		return r.Relay.WriteTo(b, r.Peer)
+		return r.Relay.WriteTo(b, peer)
 	}
 	wireLen := r.Codec.MaxWire(len(b))
 
@@ -63,13 +78,18 @@ func (r *RelayPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err = r.Relay.WriteTo(out[:n], r.Peer); err != nil {
+	if _, err = r.Relay.WriteTo(out[:n], peer); err != nil {
 		return 0, err
 	}
 	return len(b), nil
 }
 
-func (r *RelayPacketConn) Close() error                       { return r.Relay.Close() }
+func (r *RelayPacketConn) Close() error {
+	if r.NoClose {
+		return r.Relay.SetDeadline(time.Now())
+	}
+	return r.Relay.Close()
+}
 func (r *RelayPacketConn) LocalAddr() net.Addr                { return r.Relay.LocalAddr() }
 func (r *RelayPacketConn) SetDeadline(t time.Time) error      { return r.Relay.SetDeadline(t) }
 func (r *RelayPacketConn) SetReadDeadline(t time.Time) error  { return r.Relay.SetReadDeadline(t) }

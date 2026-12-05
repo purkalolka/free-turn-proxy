@@ -1,6 +1,7 @@
 .idea
 .claude
 CLAUDE.md
+AGENTS.md
 *.exe
 *.so
 *.tmp
@@ -16,9 +17,8 @@ coverage.out
 clients.json
 client_config.json
 vk_persona.json
+vk_session.json
 vk_turn_creds.json
-captcha_page.html
 node_modules
 dist
 /mobile-dist/
-.gocache

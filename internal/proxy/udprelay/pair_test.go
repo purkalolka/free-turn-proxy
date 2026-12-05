@@ -53,6 +53,9 @@ func TestOneDTLSPairCancelRecycles(t *testing.T) {
 	if pair.pipe == nil || pair.cancel == nil {
 		t.Fatal("incomplete pair")
 	}
+	if got := deps.ConnectedStreams.Load(); got != 0 {
+		t.Fatalf("unfinished handshake counted as connected: %d", got)
+	}
 
 	pair.cancel()
 
@@ -77,9 +80,10 @@ func TestOneDTLSPublishesPairOnce(t *testing.T) {
 	defer cancel()
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
 
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- oneDTLS(ctx, deps, &Params{}, peer, listenConn, make(chan *Packet), connchan, nil, 1)
+		defer close(done)
+		_ = oneDTLS(ctx, deps, &Params{}, peer, listenConn, make(chan *Packet), connchan, nil, 1)
 	}()
 
 	select {

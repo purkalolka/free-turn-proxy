@@ -31,11 +31,18 @@ func TunnelStats() *TunnelSnapshot                  // Статистика ту
 func ParseTunnelConfig(wgText string, mtu int) (*TunnelParams, error) // Параметры tun для платформы
 func SetEventSink(s EventSink)                      // Установка коллбека событий
 func SetProtect(p Protector)                        // Защита сокетов (VpnService.protect)
+func SetStateDir(path string)                       // Каталог состояния (обязателен на Android для vk_session.json)
+func SetVKSession(cookies, userAgent string) error  // Передача кук и UA учётной записи VK (из WebView)
+func CancelVKAuth()                                 // Отмена ожидания входа в VK (пользователь закрыл WebView)
+func ClearVKSession() error                         // Очистка сохранённой сессии VK
+func HasVKSession() bool                            // Наличие сохранённой сессии VK
+func GetVKCookies() string                          // Актуальные куки VK (включая ротированные)
 func DefaultConfigJSON() string                     // Конфиг с дефолтами
 func ValidateConfig(configJSON string) string       // Валидация JSON
 func ConfigToArgs(configJSON string) (string, error) // Вывод эквивалентной CLI-команды
 func DumpLogs() string
 func ClearLogs()
+func SetLogBuffer(enabled bool)
 func Version() string
 ```
 
@@ -51,8 +58,7 @@ func Version() string
   "provider": "vk",
   "turn":  {"n": 12, "transport": "tcp", "host": "", "port": ""},
   "proxy": {"mode": "udp", "listen": "127.0.0.1:9000"},
-  "vk":    {"links": ["https://vk.ru/call/join/..."], "streamsPerCred": 12,
-            "manualCaptcha": false, "platform": "mobile"},
+  "vk":    {"links": ["<call-link>"], "streamsPerCred": 12, "platform": "mobile"},
   "obf":   {"profile": "rtpopus3", "key": "<64 hex>", "timingMs": 0},
   "dns":   {"mode": "auto", "servers": ["8.8.8.8"]},
   "log":   {"debug": false},
@@ -62,10 +68,13 @@ func Version() string
 ```
 
 *   `clientId` - обязателен. Ядро на мобиле не пишет файлы, ID должен храниться в приложении.
+*   `provider`: `vk` или `direct` (без реле, прямо на `peer`; блок `vk` игнорируется). `turn.n` = 0 - дефолт провайдера (12 / 1).
 
 ### Режим туннеля
 
 `proxy.mode`: `udp` (по умолчанию, UDP-релей для WireGuard) или `tcp` (TCP-форвардер для Xray/sing-box).
+
+`proxy.bond: true` включает объединение сессий для каждого TCP-соединения; допускается только с `proxy.mode: "tcp"`, по умолчанию выключено. Нужны обновлённые сервер и AAR. При отказе одной участвующей сессии соединение закрывается; новое использует оставшиеся сессии. Публичные методы gomobile не меняются.
 
 В `tcp` ядро слушает `proxy.listen` как TCP-порт, и VLESS-клиент ходит туда своим outbound. Своего tun при этом нет:
 
@@ -147,7 +156,8 @@ Mobile.startDirectTunnel(wgConf, 1376L, pfd.dup().detachFd().toLong())
 type EventSink interface {
     OnState(state string, streams, total int, errMsg string)
     OnLog(level, msg string, unixMillis int64)
-    OnCaptcha(url string)
+    OnVKAuthRequired()
+    OnVKCookiesUpdated(cookies string)
 }
 ```
 

@@ -18,19 +18,20 @@ type Config struct {
 	Peer           string
 	Transport      string
 	Mode           string
+	Bond           bool
 	ObfProfile     string
 	ObfKey         string
+	ObfTimingMs    int
 	N              int
 	StreamsPerCred int
 	ClientID       string
 	Listen         string
 	DNSMode        string
 	DNSServers     string
-	ManualCaptcha  bool
 	KCP            *KCP
 	Comment        string
+	VKLink         string
 	WGConf         string
-	Fingerprint    string
 }
 
 // wire - JSON-схема freeturn:// ссылок.
@@ -40,19 +41,20 @@ type wire struct {
 	Peer           string `json:"peer"`
 	Transport      string `json:"transport,omitempty"`
 	Mode           string `json:"mode,omitempty"`
+	Bond           bool   `json:"bond,omitempty"`
 	Obf            string `json:"obf,omitempty"`
 	Key            string `json:"key,omitempty"`
+	TimingMs       int    `json:"timing,omitempty"`
 	N              int    `json:"n,omitempty"`
 	StreamsPerCred int    `json:"spc,omitempty"`
 	ClientID       string `json:"cid,omitempty"`
 	Listen         string `json:"listen,omitempty"`
 	DNSMode        string `json:"dns,omitempty"`
 	DNSServers     string `json:"dnss,omitempty"`
-	ManualCaptcha  bool   `json:"mcap,omitempty"`
 	KCP            *KCP   `json:"kcp,omitempty"`
 	Name           string `json:"name,omitempty"`
+	VK             string `json:"vk,omitempty"`
 	WGConf         string `json:"wg,omitempty"`
-	Fingerprint    string `json:"fp,omitempty"`
 }
 
 // Parse разбирает строку freeturn://<base64url(json)>.
@@ -90,19 +92,20 @@ func Parse(s string) (*Config, error) {
 		Peer:           w.Peer,
 		Transport:      w.Transport,
 		Mode:           w.Mode,
+		Bond:           w.Bond,
 		ObfProfile:     w.Obf,
 		ObfKey:         w.Key,
+		ObfTimingMs:    w.TimingMs,
 		N:              w.N,
 		StreamsPerCred: w.StreamsPerCred,
 		ClientID:       w.ClientID,
 		Listen:         w.Listen,
 		DNSMode:        w.DNSMode,
 		DNSServers:     w.DNSServers,
-		ManualCaptcha:  w.ManualCaptcha,
 		KCP:            w.KCP,
 		Comment:        w.Name,
+		VKLink:         w.VK,
 		WGConf:         w.WGConf,
-		Fingerprint:    w.Fingerprint,
 	}, nil
 }
 
@@ -114,21 +117,22 @@ func (c *Config) String() string {
 		Peer:           c.Peer,
 		Transport:      c.Transport,
 		Mode:           c.Mode,
+		Bond:           c.Bond,
 		N:              c.N,
 		StreamsPerCred: c.StreamsPerCred,
 		ClientID:       c.ClientID,
 		Listen:         c.Listen,
 		DNSMode:        c.DNSMode,
 		DNSServers:     c.DNSServers,
-		ManualCaptcha:  c.ManualCaptcha,
 		KCP:            c.KCP,
 		Name:           c.Comment,
+		VK:             c.VKLink,
 		WGConf:         c.WGConf,
-		Fingerprint:    c.Fingerprint,
 	}
 	if c.ObfProfile != "" && c.ObfProfile != "none" {
 		w.Obf = c.ObfProfile
 		w.Key = c.ObfKey
+		w.TimingMs = c.ObfTimingMs
 	}
 
 	raw, err := json.Marshal(w)

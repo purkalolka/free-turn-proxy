@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/samosvalishe/free-turn-proxy/internal/wire/replay"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -59,7 +58,6 @@ type Conn struct {
 	timestamp atomic.Uint32
 	tcc       atomic.Uint32
 	firstPkt  atomic.Bool
-	replay    *replay.Filter
 }
 
 func NewConn(key []byte, isServer bool) (*Conn, error) {
@@ -74,10 +72,7 @@ func NewConnFromState(state *State, isServer bool) (*Conn, error) {
 	if state == nil {
 		return nil, errors.New("rtpopus2:nil state")
 	}
-	c := &Conn{
-		state:  state,
-		replay: replay.NewFilter(),
-	}
+	c := &Conn{state: state}
 
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
@@ -98,7 +93,7 @@ func NewConnFromState(state *State, isServer bool) (*Conn, error) {
 	if _, err := rand.Read(cb[:]); err != nil {
 		return nil, fmt.Errorf("rtpopus2:counter rand: %w", err)
 	}
-	c.counter.Store(binary.BigEndian.Uint64(cb[:]) & 0x00FFFFFFFFFFFFFF)
+	c.counter.Store(binary.BigEndian.Uint64(cb[:]))
 	return c, nil
 }
 
@@ -106,22 +101,7 @@ func (*Conn) HeaderLen() int    { return headerLen }
 func (*Conn) Overhead() int     { return overhead }
 func (*Conn) MaxWire(n int) int { return overhead + n }
 
-// WrapInto кодирует payload в dst.
-func (c *Conn) WrapInto(dst, payload []byte) (int, error) {
-	if len(dst) < overhead+len(payload) {
-		return 0, errors.New("rtpopus2:dst buffer too small")
-	}
-	copy(dst[headerLen:], payload)
-	return c.WrapInPlace(dst, len(payload))
-}
-
-// WrapInPlace кодирует plaintext из buf[HeaderLen:HeaderLen+plainLen] на месте.
-func (c *Conn) WrapInPlace(buf []byte, plainLen int) (int, error) {
-	wireLen := overhead + plainLen
-	if len(buf) < wireLen {
-		return 0, errors.New("rtpopus2:dst buffer too small")
-	}
-
+func (c *Conn) writeHeader(buf []byte) (nonce, aad []byte) {
 	buf[0] = rtpVersion
 	pt := byte(rtpPT)
 	if c.firstPkt.CompareAndSwap(false, true) {
@@ -148,25 +128,45 @@ func (c *Conn) WrapInPlace(buf []byte, plainLen int) (int, error) {
 	ctr := c.counter.Add(1) - 1
 	binary.BigEndian.PutUint64(buf[28:headerLen], ctr)
 
-	nonce := buf[24:headerLen]
-	aad := buf[:headerLen]
-	c.state.aead.Seal(buf[headerLen:headerLen], nonce, buf[headerLen:headerLen+plainLen], aad)
+	return buf[24:headerLen], buf[:headerLen]
+}
+
+func (c *Conn) WrapInto(dst, payload []byte) (int, error) {
+	wireLen := overhead + len(payload)
+	if len(dst) < wireLen {
+		return 0, errors.New("rtpopus2:dst buffer too small")
+	}
+	nonce, aad := c.writeHeader(dst)
+	c.state.aead.Seal(dst[headerLen:headerLen], nonce, payload, aad)
 	return wireLen, nil
 }
 
-func (c *Conn) Unwrap(wire, dst []byte) (int, error) {
-	plain, err := c.UnwrapInPlace(wire)
-	if err != nil {
-		return 0, err
-	}
-	if len(plain) > len(dst) {
+func (c *Conn) WrapInPlace(buf []byte, plainLen int) (int, error) {
+	if plainLen < 0 || len(buf) < overhead+plainLen {
 		return 0, errors.New("rtpopus2:dst buffer too small")
 	}
-	copy(dst[:len(plain)], plain)
+	nonce, aad := c.writeHeader(buf)
+	c.state.aead.Seal(buf[headerLen:headerLen], nonce, buf[headerLen:headerLen+plainLen], aad)
+	return overhead + plainLen, nil
+}
+
+func (c *Conn) Unwrap(wire, dst []byte) (int, error) {
+	if len(wire) < overhead {
+		return 0, errors.New("rtpopus2:packet too short")
+	}
+	if len(dst) < len(wire)-overhead {
+		return 0, errors.New("rtpopus2:dst buffer too small")
+	}
+	nonce := wire[rtpHdrLen+rtpExtLen : headerLen]
+	aad := wire[:headerLen]
+	ct := wire[headerLen:]
+	plain, err := c.state.aead.Open(dst[:0], nonce, ct, aad)
+	if err != nil {
+		return 0, fmt.Errorf("rtpopus2:AEAD open: %w", err)
+	}
 	return len(plain), nil
 }
 
-// UnwrapInPlace декодирует пакет на месте в переданном срезе wire.
 func (c *Conn) UnwrapInPlace(wire []byte) ([]byte, error) {
 	if len(wire) < overhead {
 		return nil, errors.New("rtpopus2:packet too short")
@@ -175,18 +175,9 @@ func (c *Conn) UnwrapInPlace(wire []byte) ([]byte, error) {
 	aad := wire[:headerLen]
 	ct := wire[headerLen:]
 
-	ctr := binary.BigEndian.Uint64(nonce[4:12])
-	if c.replay != nil && !c.replay.Check(ctr) {
-		return nil, errors.New("rtpopus2:replay or duplicate packet")
-	}
-
 	plain, err := c.state.aead.Open(ct[:0], nonce, ct, aad)
 	if err != nil {
 		return nil, fmt.Errorf("rtpopus2:AEAD open: %w", err)
-	}
-
-	if c.replay != nil {
-		c.replay.Accept(ctr)
 	}
 	return plain, nil
 }

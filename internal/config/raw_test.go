@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/samosvalishe/free-turn-proxy/internal/uri"
 )
@@ -17,6 +18,7 @@ func TestNormalizeVKLinks(t *testing.T) {
 	}{
 		{"empty", "", "", nil},
 		{"legacy link only", "", "https://vk.ru/call/join/CODE", []string{"CODE"}},
+		{"Workspace guest link", "https://calls.myteam.mail.ru/join/Test_Code-1", "", []string{"https://calls.myteam.mail.ru/join/Test_Code-1"}},
 		{"links win over legacy", "https://vk.ru/call/join/NEW", "https://vk.ru/call/join/OLD", []string{"NEW"}},
 		{"query stripped", "", "https://vk.ru/call/join/CODE?utm=1", []string{"CODE"}},
 		{"path stripped", "", "https://vk.ru/call/join/CODE/extra", []string{"CODE"}},
@@ -31,6 +33,22 @@ func TestNormalizeVKLinks(t *testing.T) {
 				t.Fatalf("normalizeVKLinks(%q, %q) = %v, want %v", tc.links, tc.link, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWorkspaceProviderFromLink(t *testing.T) {
+	const invite = "https://calls.myteam.mail.ru/join/Test_Code-1"
+	for _, args := range [][]string{
+		{"-peer", "192.0.2.1:56382", "-links", invite},
+		{"-peer", "192.0.2.1:56382", "-provider", ProviderWorkspace, "-links", invite},
+	} {
+		cfg, err := ParseClient(args, nil)
+		if err != nil || cfg.Provider.Name != ProviderWorkspace || !reflect.DeepEqual(cfg.VK.Links, []string{invite}) {
+			t.Fatalf("expected Workspace provider and complete invite, got %v", err)
+		}
+	}
+	if _, err := ParseClient([]string{"-peer", "192.0.2.1:56382", "-links", invite + ",https://vk.ru/call/join/CODE"}, nil); err == nil {
+		t.Fatal("mixed VK Calls and Workspace links should be rejected")
 	}
 }
 
@@ -89,6 +107,34 @@ func TestApplyURIOverridesOnlyPresentFields(t *testing.T) {
 	}
 	if r.ClientID != "flag-id" || r.Links != "https://vk.ru/call/join/FROMFLAG" {
 		t.Errorf("URI wiped fields it does not carry: %+v", r)
+	}
+}
+
+func TestApplyURIVKLinkIsFallback(t *testing.T) {
+	r := defaultRaw()
+	r.applyURI(&uri.Config{VKLink: "https://vk.ru/call/join/OWNER"})
+	if r.Links != "https://vk.ru/call/join/OWNER" {
+		t.Errorf("Links = %q, want owner link", r.Links)
+	}
+
+	r = defaultRaw()
+	r.Links = "https://vk.ru/call/join/MINE"
+	r.applyURI(&uri.Config{VKLink: "https://vk.ru/call/join/OWNER"})
+	if r.Links != "https://vk.ru/call/join/MINE" {
+		t.Errorf("Links = %q, own link must win", r.Links)
+	}
+}
+
+func TestApplyURITimingNeedsObf(t *testing.T) {
+	r := defaultRaw()
+	r.applyURI(&uri.Config{ObfTimingMs: 20})
+	if r.ObfTiming != 0 {
+		t.Errorf("ObfTiming = %s without obf profile, want 0", r.ObfTiming)
+	}
+
+	r.applyURI(&uri.Config{ObfProfile: "rtpopus", ObfKey: "00", ObfTimingMs: 20})
+	if r.ObfTiming != 20*time.Millisecond {
+		t.Errorf("ObfTiming = %s, want 20ms", r.ObfTiming)
 	}
 }
 

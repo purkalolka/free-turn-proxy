@@ -2,6 +2,7 @@
 package netctl
 
 import (
+	"net"
 	"sync/atomic"
 	"syscall"
 )
@@ -25,4 +26,14 @@ func Apply(network, address string, c syscall.RawConn) error {
 		return (*fn)(network, address, c)
 	}
 	return nil
+}
+
+// NoMPTCP возвращает копию ListenConfig с выключенным MPTCP (защита от CVE-2026-98432).
+func NoMPTCP(cfg *net.ListenConfig) *net.ListenConfig {
+	var out net.ListenConfig
+	if cfg != nil {
+		out = *cfg
+	}
+	out.SetMultipathTCP(false)
+	return &out
 }

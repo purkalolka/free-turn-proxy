@@ -15,7 +15,17 @@ linters:
     - prealloc
     - gosec
     - staticcheck
+    - cyclop
+    - funlen
+    - nestif
   settings:
+    cyclop:
+      max-complexity: 15
+    funlen:
+      lines: -1
+      statements: 60
+    nestif:
+      min-complexity: 5
     errcheck:
       check-type-assertions: true
       exclude-functions:
@@ -59,13 +69,22 @@ linters:
       - builtin$
       - examples$
     rules:
+      # Preserve the imported CAPTCHA implementation during the provider migration.
+      - linters: [cyclop]
+        path: '^internal/captcha/(captcha|manual/manual|pow|slider)\.go$'
+        text: 'function (solveOnce|solveViaProxy|validateBrowserPow|rankSliderGuesses) is '
       - linters:
           - errcheck
-        source: "doRequest|packetPool\\.Get"
+        source: "packetPool\\.Get"
       - linters:
           - gocritic
         path: "^cmd/"
         text: "exitAfterDefer"
+      - linters:
+          - cyclop
+          - funlen
+          - nestif
+        path: "_test\\.go$"
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

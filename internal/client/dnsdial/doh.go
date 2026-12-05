@@ -25,9 +25,11 @@ import (
 	_ "golang.org/x/crypto/x509roots/fallback"
 )
 
-var Log logx.Logger = logx.Nop()
+var logHolder logx.Holder
 
-func SetLogger(l logx.Logger) { Log = logx.OrNop(l) }
+func SetLogger(l logx.Logger) { logHolder.Set(l) }
+
+func Log() logx.Logger { return logHolder.Get() }
 
 const (
 	dohQueryTimeout = 6 * time.Second
@@ -100,7 +102,7 @@ func newBootstrapTransport(endpoints []DohEndpoint) *http.Transport {
 				return nil, err
 			}
 			ips, ok := bootstrap[host]
-			if !ok {
+			if !ok || len(ips) == 0 {
 				return nil, fmt.Errorf("doh: no bootstrap IPs for %q", host)
 			}
 			var lastErr error
@@ -120,7 +122,7 @@ func newBootstrapTransport(endpoints []DohEndpoint) *http.Transport {
 				return nil, err
 			}
 			ips, ok := bootstrap[host]
-			if !ok {
+			if !ok || len(ips) == 0 {
 				return nil, fmt.Errorf("doh: no bootstrap IPs for %q", host)
 			}
 			var lastErr error
@@ -161,7 +163,7 @@ func (r *DohResolver) forwardRaw(ctx context.Context, query []byte) ([]byte, err
 		body, err := r.postWire(epCtx, ep, query)
 		cancel()
 		if err != nil {
-			Log.Warnf("[DoH] %s: %v", ep.Hostname, err)
+			Log().Warnf("[DoH] %s: %v", ep.Hostname, err)
 			lastErr = err
 			continue
 		}
@@ -185,7 +187,7 @@ func (r *DohResolver) postWire(ctx context.Context, ep DohEndpoint, query []byte
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, dohMaxResponseBytes)) //nolint:errcheck
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, dohMaxResponseBytes))
@@ -205,16 +207,21 @@ var (
 	dohForwarderOnce sync.Once
 	dohForwarderInst *dohForwarder
 	dohForwarderErr  error
+	// Резолвер подменяется на лету: ядро перезапускается в том же процессе (mobile), а Once держит листенеры.
+	dohForwarderRes atomic.Pointer[DohResolver]
 )
 
 func sharedDohForwarder(r *DohResolver) (*dohForwarder, error) {
+	dohForwarderRes.Store(r)
 	dohForwarderOnce.Do(func() {
-		dohForwarderInst, dohForwarderErr = startDohForwarder(r)
+		dohForwarderInst, dohForwarderErr = startDohForwarder()
 	})
 	return dohForwarderInst, dohForwarderErr
 }
 
-func startDohForwarder(r *DohResolver) (_ *dohForwarder, err error) {
+func currentDohResolver() *DohResolver { return dohForwarderRes.Load() }
+
+func startDohForwarder() (_ *dohForwarder, err error) {
 	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		return nil, fmt.Errorf("doh forwarder: listen UDP: %w", err)
@@ -224,7 +231,7 @@ func startDohForwarder(r *DohResolver) (_ *dohForwarder, err error) {
 			_ = udpConn.Close()
 		}
 	}()
-	tcpLn, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	tcpLn, err := netctl.NoMPTCP(nil).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("doh forwarder: listen TCP: %w", err)
 	}
@@ -238,51 +245,55 @@ func startDohForwarder(r *DohResolver) (_ *dohForwarder, err error) {
 		udpAddr: udpConn.LocalAddr().String(),
 		tcpAddr: tcpLn.Addr().String(),
 	}
-	Log.Infof("[DoH] forwarder listening udp=%s tcp=%s", fwd.udpAddr, fwd.tcpAddr)
+	Log().Infof("[DoH] forwarder listening udp=%s tcp=%s", fwd.udpAddr, fwd.tcpAddr)
 
-	go fwd.serveUDP(udpConn, r)
-	go fwd.serveTCP(tcpLn, r)
+	go fwd.serveUDP(udpConn)
+	go fwd.serveTCP(tcpLn)
 	return fwd, nil
 }
 
-func (*dohForwarder) serveUDP(conn *net.UDPConn, r *DohResolver) {
+func (*dohForwarder) serveUDP(conn *net.UDPConn) {
 	defer func() { _ = conn.Close() }()
 	buf := make([]byte, forwarderUDPBufSize)
 	for {
 		n, client, err := conn.ReadFromUDP(buf)
 		if err != nil {
-			Log.Errorf("[DoH] udp read: %v", err)
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// На Windows ICMP Port Unreachable дает WSAECONNRESET - продолжаем принимать запросы.
+			Log().Warnf("[DoH] udp read: %v", err)
+			continue
 		}
 		query := append([]byte(nil), buf[:n]...)
 		go func(q []byte, c *net.UDPAddr) {
 			ctx, cancel := context.WithTimeout(context.Background(), dohForwardBudget)
 			defer cancel()
-			resp, err := r.forwardRaw(ctx, q)
+			resp, err := currentDohResolver().forwardRaw(ctx, q)
 			if err != nil {
-				Log.Warnf("[DoH] udp forward failed: %v", err)
+				Log().Warnf("[DoH] udp forward failed: %v", err)
 				return
 			}
 			if _, err := conn.WriteToUDP(resp, c); err != nil {
-				Log.Warnf("[DoH] udp write: %v", err)
+				Log().Warnf("[DoH] udp write: %v", err)
 			}
 		}(query, client)
 	}
 }
 
-func (*dohForwarder) serveTCP(ln *net.TCPListener, r *DohResolver) {
+func (*dohForwarder) serveTCP(ln net.Listener) {
 	defer func() { _ = ln.Close() }()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			Log.Errorf("[DoH] tcp accept: %v", err)
+			Log().Errorf("[DoH] tcp accept: %v", err)
 			return
 		}
-		go handleDohForwarderTCP(conn, r)
+		go handleDohForwarderTCP(conn)
 	}
 }
 
-func handleDohForwarderTCP(conn net.Conn, r *DohResolver) {
+func handleDohForwarderTCP(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(forwarderTCPReadDL)) //nolint:errcheck
@@ -299,15 +310,15 @@ func handleDohForwarderTCP(conn net.Conn, r *DohResolver) {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), dohQueryTimeout)
-		resp, err := r.forwardRaw(ctx, query)
+		ctx, cancel := context.WithTimeout(context.Background(), dohForwardBudget)
+		resp, err := currentDohResolver().forwardRaw(ctx, query)
 		cancel()
 		if err != nil {
-			Log.Warnf("[DoH] tcp forward failed: %v", err)
+			Log().Warnf("[DoH] tcp forward failed: %v", err)
 			return
 		}
 		if len(resp) > 0xFFFF {
-			Log.Warnf("[DoH] response too large for TCP framing: %d", len(resp))
+			Log().Warnf("[DoH] response too large for TCP framing: %d", len(resp))
 			return
 		}
 		out := make([]byte, 2+len(resp))
@@ -345,7 +356,9 @@ const (
 
 var udpDNSServersPtr atomic.Pointer[[]string]
 
-func init() {
+func init() { ResetUDPDNSServers() }
+
+func ResetUDPDNSServers() {
 	def := []string{
 		"77.88.8.8:53", "77.88.8.1:53",
 		"8.8.8.8:53", "8.8.4.4:53",
@@ -402,79 +415,115 @@ func newAppDialer(dial dialFunc) net.Dialer {
 	}
 }
 
+var udpDNSIndex atomic.Int64
+
 func udpDNSDial(ctx context.Context, _ string, _ string) (net.Conn, error) {
+	servers := udpDNSServers()
+	if len(servers) == 0 {
+		return nil, errors.New("no UDP DNS servers available")
+	}
 	var (
 		d       = net.Dialer{Control: netctl.Apply}
 		lastErr error
 	)
-	for _, s := range udpDNSServers() {
+	// UDP connect не проверяет живость узла: round-robin не дает ретраям залипнуть на мертвом первом сервере.
+	start := int((udpDNSIndex.Add(1) - 1) % int64(len(servers)))
+	if start < 0 {
+		start = -start
+	}
+	for i := range servers {
+		s := servers[(start+i)%len(servers)]
 		conn, err := d.DialContext(ctx, "udp", s)
 		if err == nil {
 			return conn, nil
 		}
 		lastErr = err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("no UDP DNS servers available")
-	}
 	return nil, lastErr
 }
 
-// autoDial выполняет DNS probe по UDP/53 и при недоступности переключается на DoH.
 func autoDial(r *DohResolver) dialFunc {
 	var (
-		probed sync.Once
-		useDoH atomic.Bool
+		mu     sync.Mutex
+		probed *[]string
+		useDoH bool
 		doh    = dohForwarderDial(r)
 	)
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		probed.Do(func() {
-			if udpProbe(autoUDPBudget) {
-				Log.Infof("[DNS] UDP/53 probe OK, using UDP")
-			} else {
-				Log.Warnf("[DNS] UDP/53 unreachable; sticky-switching to DoH")
-				useDoH.Store(true)
+		mu.Lock()
+		if servers := udpDNSServersPtr.Load(); servers != probed {
+			ok, winner := udpProbeCtx(ctx, autoUDPBudget)
+			if ctx.Err() != nil {
+				mu.Unlock()
+				return nil, ctx.Err()
 			}
-		})
-		if useDoH.Load() {
+			probed = servers
+			useDoH = !ok
+			if useDoH {
+				Log().Warnf("[DNS] UDP/53 unreachable; switching to DoH until network change")
+			} else {
+				udpDNSIndex.Store(int64(winner))
+				Log().Infof("[DNS] UDP/53 probe OK, using UDP")
+			}
+		}
+		viaDoH := useDoH
+		mu.Unlock()
+		if viaDoH {
 			return doh(ctx, network, addr)
 		}
 		return udpDNSDial(ctx, network, addr)
 	}
 }
 
-// udpProbe проверяет доступность UDP/53 реальным DNS-запросом к первым серверам.
 func udpProbe(timeout time.Duration) bool {
+	ok, _ := udpProbeCtx(context.Background(), timeout)
+	return ok
+}
+
+// udpProbeCtx проверяет доступность UDP/53 реальным DNS-запросом и возвращает индекс ответившего сервера.
+func udpProbeCtx(ctx context.Context, timeout time.Duration) (bool, int) {
 	m := new(dns.Msg)
 	m.SetQuestion("dns.google.", dns.TypeA)
 	m.RecursionDesired = true
 	wire, err := m.Pack()
 	if err != nil {
-		return false
+		return false, 0
 	}
 
 	deadline := time.Now().Add(timeout)
 	buf := make([]byte, 512)
 	servers := udpDNSServers()
 	limit := min(len(servers), 2)
-	for _, server := range servers[:limit] {
+	for i, server := range servers[:limit] {
+		if ctx.Err() != nil {
+			return false, 0
+		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			break
 		}
+		// Остаток бюджета делится поровну: молчащий сервер не съедает попытку следующего.
+		attempt := remaining / time.Duration(limit-i)
 		// netctl.Apply обязателен для исключения сокета пробы из VPN-туннеля.
-		d := net.Dialer{Timeout: remaining, Control: netctl.Apply}
-		conn, err := d.Dial("udp", server) //nolint:noctx
+		d := net.Dialer{Timeout: attempt, Control: netctl.Apply}
+		conn, err := d.DialContext(ctx, "udp", server)
 		if err != nil {
 			continue
 		}
-		_ = conn.SetDeadline(deadline) //nolint:errcheck
+		stopCancel := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+		_ = conn.SetDeadline(time.Now().Add(attempt)) //nolint:errcheck
 		_, _ = conn.Write(wire)
 		n, err := conn.Read(buf)
+		stopCancel()
 		_ = conn.Close()
-		if err == nil && n > 12 {
-			return true
+		if err == nil && isReply(m, buf[:n]) {
+			return true, i
 		}
 	}
-	return false
+	return false, 0
+}
+
+func isReply(query *dns.Msg, raw []byte) bool {
+	var resp dns.Msg
+	return resp.Unpack(raw) == nil && resp.Response && resp.Id == query.Id
 }
