@@ -111,6 +111,16 @@ func override[T comparable](dst *T, v T) {
 	}
 }
 
+func selectLinkProvider(provider string, explicit bool, links []string) (string, error) {
+	if provider != ProviderVK || !slices.ContainsFunc(links, workspace.IsInvite) {
+		return provider, nil
+	}
+	if explicit || slices.ContainsFunc(links, func(link string) bool { return !workspace.IsInvite(link) }) {
+		return "", fmt.Errorf("INVALID_LINK: VK Calls and VK WorkSpace links require matching providers")
+	}
+	return ProviderWorkspace, nil
+}
+
 func assemble(r raw) (*Client, error) {
 	switch r.Transport {
 	case TransportTCP, TransportUDP:
@@ -139,12 +149,9 @@ func assemble(r raw) (*Client, error) {
 	}
 
 	links := normalizeVKLinks(r.Links, r.Link)
-	providerName := r.Provider
-	if providerName == ProviderVK && slices.ContainsFunc(links, workspace.IsInvite) {
-		if r.ProviderExplicit || slices.ContainsFunc(links, func(link string) bool { return !workspace.IsInvite(link) }) {
-			return nil, fmt.Errorf("INVALID_LINK: VK Calls and VK WorkSpace links require matching providers")
-		}
-		providerName = ProviderWorkspace
+	providerName, err := selectLinkProvider(r.Provider, r.ProviderExplicit, links)
+	if err != nil {
+		return nil, err
 	}
 
 	c := &Client{
@@ -193,8 +200,8 @@ func assemble(r raw) (*Client, error) {
 	if c.Obf.GenKey {
 		return c, nil
 	}
-	if err := validateObfProfile(c.Obf.Profile); err != nil {
-		return nil, err
+	if profileErr := validateObfProfile(c.Obf.Profile); profileErr != nil {
+		return nil, profileErr
 	}
 	key, err := rtpopus.DecodeKey(c.Obf.Enabled(), r.ObfKey)
 	if err != nil {

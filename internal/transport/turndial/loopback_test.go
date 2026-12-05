@@ -19,8 +19,11 @@ func TestLoopbackTURNAllocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = peer.Close() })
-			peerAddr := peer.LocalAddr().(*net.UDPAddr)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			peerAddr, ok := peer.LocalAddr().(*net.UDPAddr)
+			if !ok {
+				t.Fatalf("unexpected UDP peer address: %v", peer.LocalAddr())
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			stream, err := Open(ctx, Config{TransportUDP: network == "udp"}, peerAddr, "fixture", "fixture-password", address)
 			if err != nil {
@@ -29,30 +32,30 @@ func TestLoopbackTURNAllocation(t *testing.T) {
 			t.Cleanup(func() { _ = stream.Close() })
 
 			deadline, _ := ctx.Deadline()
-			if err := peer.SetDeadline(deadline); err != nil {
-				t.Fatal(err)
+			if deadlineErr := peer.SetDeadline(deadline); deadlineErr != nil {
+				t.Fatal(deadlineErr)
 			}
-			if err := stream.Relay.SetDeadline(deadline); err != nil {
-				t.Fatal(err)
+			if deadlineErr := stream.Relay.SetDeadline(deadline); deadlineErr != nil {
+				t.Fatal(deadlineErr)
 			}
 			payload := []byte("controlled TURN payload")
-			if _, err := stream.Relay.WriteTo(payload, peerAddr); err != nil {
-				t.Fatal(err)
+			if _, writeErr := stream.Relay.WriteTo(payload, peerAddr); writeErr != nil {
+				t.Fatal(writeErr)
 			}
 			buffer := make([]byte, 1024)
 			n, relay, err := peer.ReadFromUDP(buffer)
 			if err != nil || !bytes.Equal(buffer[:n], payload) {
 				t.Fatalf("outbound relay payload mismatch: %v", err)
 			}
-			if _, err := peer.WriteToUDP(buffer[:n], relay); err != nil {
-				t.Fatal(err)
+			if _, writeErr := peer.WriteToUDP(buffer[:n], relay); writeErr != nil {
+				t.Fatal(writeErr)
 			}
 			n, source, err := stream.Relay.ReadFrom(buffer)
 			if err != nil || source.String() != peerAddr.String() || !bytes.Equal(buffer[:n], payload) {
 				t.Fatalf("inbound relay payload mismatch: %v", err)
 			}
-			if err := stream.Close(); err != nil {
-				t.Fatal(err)
+			if closeErr := stream.Close(); closeErr != nil {
+				t.Fatal(closeErr)
 			}
 			// The UDP deallocation transaction is written without waiting for a response.
 			until := time.Now().Add(time.Second)
@@ -77,9 +80,10 @@ func startLoopbackTURN(t *testing.T, network string) (string, *turn.Server) {
 		},
 	}
 	relay := &turn.RelayAddressGeneratorStatic{RelayAddress: net.IPv4(127, 0, 0, 1), Address: "127.0.0.1"}
+	var listenConfig net.ListenConfig
 	var address string
 	if network == "udp" {
-		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		conn, err := listenConfig.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +91,7 @@ func startLoopbackTURN(t *testing.T, network string) (string, *turn.Server) {
 		address = conn.LocalAddr().String()
 		config.PacketConnConfigs = []turn.PacketConnConfig{{PacketConn: conn, RelayAddressGenerator: relay}}
 	} else {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		listener, err := listenConfig.Listen(t.Context(), "tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}

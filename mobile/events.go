@@ -96,9 +96,3 @@ func (l *sinkLogger) Infof(format string, v ...any)  { l.write(LevelInfo, format
 func (l *sinkLogger) Warnf(format string, v ...any)  { l.write(LevelWarn, format, v...) }
 func (l *sinkLogger) Errorf(format string, v ...any) { l.write(LevelError, format, v...) }
 func (l *sinkLogger) DebugEnabled() bool             { return l.debug }
-
-func emitCaptcha(url string, manual bool) {
-	if s := currentSink(); s != nil {
-		s.OnCaptcha(url, manual)
-	}
-}

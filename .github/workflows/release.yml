@@ -71,8 +71,12 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
+        with:
+          packages: "platforms;android-37.0 ndk;28.2.13676358"
+
+      - name: Configure Android NDK
         run: |
-          sdkmanager "platforms;android-37.0" "ndk;28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Install gomobile

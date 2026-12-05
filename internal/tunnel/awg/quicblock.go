@@ -35,7 +35,7 @@ func (f *quicFilter) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		}
 		out := make([]byte, writeOffset+len(reply))
 		copy(out[writeOffset:], reply)
-		_, _ = f.Device.Write([][]byte{out}, writeOffset)
+		_, _ = f.Write([][]byte{out}, writeOffset)
 
 		n--
 		bufs[i], bufs[n] = bufs[n], bufs[i]
@@ -50,8 +50,8 @@ func quicReject(pkt []byte) []byte {
 	if len(pkt) < 28 || pkt[0]>>4 != 4 {
 		return nil
 	}
-	ihl := int(pkt[0]&0x0f) * 4
-	if ihl < 20 || len(pkt) < ihl+8 || pkt[9] != 17 {
+	ihl := uint16(pkt[0]&0x0f) * 4
+	if ihl < 20 || len(pkt) < int(ihl)+8 || pkt[9] != 17 {
 		return nil
 	}
 	if binary.BigEndian.Uint16(pkt[6:8])&0x1fff != 0 { // не первый фрагмент
@@ -62,11 +62,11 @@ func quicReject(pkt []byte) []byte {
 	}
 
 	quoted := pkt[:ihl+8]
-	icmpLen := 8 + len(quoted)
-	out := make([]byte, 20+icmpLen)
+	totalLen := 20 + 8 + ihl + 8
+	out := make([]byte, totalLen)
 	out[0] = 0x45
 	out[1] = 0xc0
-	binary.BigEndian.PutUint16(out[2:4], uint16(len(out)))
+	binary.BigEndian.PutUint16(out[2:4], totalLen)
 	out[8] = 64
 	out[9] = 1
 	copy(out[12:16], pkt[16:20]) // src = исходный dst

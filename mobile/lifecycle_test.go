@@ -34,9 +34,13 @@ func exerciseMobileSession(t *testing.T, reconnects int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := bind.LocalAddr().(*net.UDPAddr)
-	if err := bind.Close(); err != nil {
-		t.Fatal(err)
+	address := bind.LocalAddr()
+	if closeErr := bind.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	local, ok := address.(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("unexpected mobile listener address: %v", address)
 	}
 	defer Stop()
 	configJSON := fmt.Sprintf(`{"peer":%q,"clientId":"0123456789abcdef0123456789abcdef","provider":"direct","proxy":{"listen":%q},"turn":{"n":1},"dtlsFingerprint":%q}`,
@@ -46,7 +50,7 @@ func exerciseMobileSession(t *testing.T, reconnects int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	messageID := 0
 	checkTraffic := func() {
@@ -113,7 +117,7 @@ func startMobileEcho(t *testing.T, loopback net.IP) (net.Listener, <-chan struct
 				return
 			}
 			go func() {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 					return
 				}

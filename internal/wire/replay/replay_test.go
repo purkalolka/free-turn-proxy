@@ -101,7 +101,7 @@ func TestFilterLargeJumpForward(t *testing.T) {
 	}
 }
 
-func TestFilterConcurrent(t *testing.T) {
+func TestFilterConcurrent(_ *testing.T) {
 	f := NewFilter()
 	var wg sync.WaitGroup
 

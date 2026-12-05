@@ -124,9 +124,12 @@ func TestDTLSFingerprintPinning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dtls listener: %v", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
-	resolvedAddr := listener.Addr().(*net.UDPAddr)
+	resolvedAddr, ok := listener.Addr().(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("unexpected DTLS listener address: %v", listener.Addr())
+	}
 
 	go func() {
 		for {
@@ -135,7 +138,7 @@ func TestDTLSFingerprintPinning(t *testing.T) {
 				return
 			}
 			go func(c net.Conn) {
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				buf := make([]byte, 100)
 				n, _ := c.Read(buf)
 				if n > 0 {
@@ -146,26 +149,27 @@ func TestDTLSFingerprintPinning(t *testing.T) {
 	}()
 
 	t.Run("ValidFingerprintSucceeds", func(t *testing.T) {
-		clientPC, err := net.ListenPacket("udp", "127.0.0.1:0")
+		var listenConfig net.ListenConfig
+		clientPC, err := listenConfig.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("client listen: %v", err)
 		}
-		defer clientPC.Close()
+		defer func() { _ = clientPC.Close() }()
 
 		dialer := &Dialer{
 			HandshakeTimeout:    3 * time.Second,
 			ExpectedFingerprint: "sha256:" + serverFP,
 		}
 
-		conn, err := dialer.Dial(context.Background(), clientPC, resolvedAddr)
+		conn, err := dialer.Dial(t.Context(), clientPC, resolvedAddr)
 		if err != nil {
 			t.Fatalf("dial with valid fingerprint failed: %v", err)
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 
 		msg := []byte("ping")
-		if _, err := conn.Write(msg); err != nil {
-			t.Fatalf("write: %v", err)
+		if _, writeErr := conn.Write(msg); writeErr != nil {
+			t.Fatalf("write: %v", writeErr)
 		}
 		buf := make([]byte, 10)
 		n, err := conn.Read(buf)
@@ -175,11 +179,12 @@ func TestDTLSFingerprintPinning(t *testing.T) {
 	})
 
 	t.Run("MitmWrongFingerprintAborts", func(t *testing.T) {
-		clientPC, err := net.ListenPacket("udp", "127.0.0.1:0")
+		var listenConfig net.ListenConfig
+		clientPC, err := listenConfig.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("client listen: %v", err)
 		}
-		defer clientPC.Close()
+		defer func() { _ = clientPC.Close() }()
 
 		fakeFPBytes := sha256.Sum256([]byte("fake-mitm-cert"))
 		fakeFP := hex.EncodeToString(fakeFPBytes[:])
@@ -189,9 +194,9 @@ func TestDTLSFingerprintPinning(t *testing.T) {
 			ExpectedFingerprint: fakeFP,
 		}
 
-		conn, err := dialer.Dial(context.Background(), clientPC, resolvedAddr)
+		conn, err := dialer.Dial(t.Context(), clientPC, resolvedAddr)
 		if err == nil {
-			conn.Close()
+			_ = conn.Close()
 			t.Fatal("expected handshake to fail due to fingerprint mismatch, but it succeeded")
 		}
 		if !strings.Contains(err.Error(), "fingerprint mismatch") {

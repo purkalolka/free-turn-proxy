@@ -8,9 +8,10 @@ import (
 )
 
 func udp4(dport uint16) []byte {
-	p := make([]byte, 28+10)
+	const packetLen = 28 + 10
+	p := make([]byte, packetLen)
 	p[0] = 0x45
-	binary.BigEndian.PutUint16(p[2:4], uint16(len(p)))
+	binary.BigEndian.PutUint16(p[2:4], packetLen)
 	p[8] = 64
 	p[9] = 17
 	copy(p[12:16], []byte{10, 13, 13, 10})

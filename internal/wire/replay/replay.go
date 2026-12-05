@@ -100,5 +100,5 @@ func (f *Filter) shift(diff uint64) {
 		return
 	}
 	f.bitmap[1] = (f.bitmap[1] << diff) | (f.bitmap[0] >> (64 - diff))
-	f.bitmap[0] = f.bitmap[0] << diff
+	f.bitmap[0] <<= diff
 }

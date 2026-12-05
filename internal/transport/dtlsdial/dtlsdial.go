@@ -102,7 +102,8 @@ func saveCertAndKey(cert tls.Certificate, certPath, keyPath string) error {
 		Type:  "CERTIFICATE",
 		Bytes: cert.Certificate[0],
 	})
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+	// The public certificate is distributed to clients for pinning.
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil { //nolint:gosec // This PEM contains no private key.
 		return fmt.Errorf("write cert: %w", err)
 	}
 
@@ -159,9 +160,9 @@ func (d *Dialer) Dial(ctx context.Context, pc net.PacketConn, peer *net.UDPAddr)
 	}
 
 	if d.ExpectedFingerprint != "" {
-		expectedFP, err := NormalizeFingerprint(d.ExpectedFingerprint)
-		if err != nil {
-			return nil, fmt.Errorf("dtlsdial: invalid expected fingerprint: %w", err)
+		expectedFP, fingerprintErr := NormalizeFingerprint(d.ExpectedFingerprint)
+		if fingerprintErr != nil {
+			return nil, fmt.Errorf("dtlsdial: invalid expected fingerprint: %w", fingerprintErr)
 		}
 
 		verifier := func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
