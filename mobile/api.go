@@ -485,8 +485,9 @@ func startLocked(configJSON string, tunFD int, withTunnel bool) error {
 		Observer:  observer{},
 		VKAccount: vkAccount,
 		Options: session.Options{
-			// Сеть и квота TURN восстанавливаются дольше 15 с; остановку решает пользователь.
-			Traffic: true,
+			// Allow the provider's recovery backoff while limiting the total outage.
+			ConnectTimeout: 2 * time.Minute,
+			Traffic:        true,
 		},
 	}
 	if parts != nil {

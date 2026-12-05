@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/samosvalishe/free-turn-proxy/internal/provider"
@@ -265,6 +266,9 @@ func (p *Provider) exchange(ctx context.Context, label, endpoint, contentType, b
 		return nil, fmt.Errorf("%s: network request failed: %w", label, errTemporaryRequest)
 	}
 	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode == http.StatusTooManyRequests {
+		return nil, &rateLimitError{retryAfter: retryAfter(res.Header.Get("Retry-After"))}
+	}
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == http.StatusRequestTimeout ||
 			(res.StatusCode >= 500 && res.StatusCode <= 599) {
@@ -280,4 +284,14 @@ func (p *Provider) exchange(ctx context.Context, label, endpoint, contentType, b
 		return nil, fmt.Errorf("%s: invalid response", label)
 	}
 	return raw, nil
+}
+
+func retryAfter(value string) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(when))
+	}
+	return 0
 }

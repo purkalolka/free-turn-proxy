@@ -23,6 +23,11 @@ const retryDelay = 2 * time.Second
 
 var errTemporaryRequest = errors.New("temporary WorkSpace request failure")
 
+type rateLimitError struct{ retryAfter time.Duration }
+
+func (*rateLimitError) Error() string { return "VK WorkSpace HTTP 429" }
+func (*rateLimitError) Unwrap() error { return errTemporaryRequest }
+
 func IsInvite(link string) bool {
 	u, err := url.Parse(link)
 	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), InviteHost)
@@ -99,7 +104,12 @@ func (p *Provider) GetCredentials(ctx context.Context, _ int) (provider.Credenti
 		err = fmt.Errorf("VK WorkSpace: %w", err)
 		if errors.Is(err, errTemporaryRequest) {
 			// Failed refreshes are shared across streams, just like credentials.
-			p.retryAt = time.Now().Add(retryDelay)
+			delay := retryDelay
+			var limit *rateLimitError
+			if errors.As(err, &limit) {
+				delay = max(delay, limit.retryAfter)
+			}
+			p.retryAt = time.Now().Add(delay)
 			p.retryErr = err
 			return provider.Credentials{}, err
 		}

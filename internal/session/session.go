@@ -39,7 +39,7 @@ const (
 
 var (
 	ErrAlreadyRun     = errors.New("session: already run")
-	ErrConnectTimeout = errors.New("session: connect timeout: no stream connected within the deadline")
+	ErrConnectTimeout = errors.New("NETWORK_TIMEOUT: no stream connected within the deadline")
 )
 
 const (
@@ -425,31 +425,24 @@ func (s *Session) watch(ctx context.Context, cancel context.CancelFunc) error {
 	defer tick.Stop()
 
 	deadline := time.Now().Add(s.opts.ConnectTimeout)
-	everConnected := false
-
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
 			n := int(s.connected.Load())
-			if n > 0 {
-				everConnected = true
-			}
-
 			if s.authActive() {
 				deadline = time.Now().Add(s.opts.ConnectTimeout)
 				s.setStatus(PhaseAuthRequired, n, "")
 				continue
 			}
-
-			phase := PhaseConnecting
 			if n > 0 {
-				phase = PhaseConnected
+				deadline = time.Now().Add(s.opts.ConnectTimeout)
+				s.setStatus(PhaseConnected, n, "")
+				continue
 			}
-			s.setStatus(phase, n, "")
-
-			if s.opts.ConnectTimeout > 0 && !everConnected && time.Now().After(deadline) {
+			s.setStatus(PhaseConnecting, n, "")
+			if s.opts.ConnectTimeout > 0 && time.Now().After(deadline) {
 				cancel()
 				return fmt.Errorf("%w (timeout=%s)", ErrConnectTimeout, s.opts.ConnectTimeout)
 			}

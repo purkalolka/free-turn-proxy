@@ -135,3 +135,24 @@ func TestTURNTransportSelection(t *testing.T) {
 		t.Fatalf("got addresses %v and error %v, want %v", creds.ServerAddrs, err, want)
 	}
 }
+
+func TestWorkSpaceHonorsRetryAfter(t *testing.T) {
+	p, err := New("https://calls.myteam.mail.ru/join/fixture", net.Dialer{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	p.client.Transport = challengeTransport(func(*http.Request) (*http.Response, error) {
+		count++
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"120"}}, Body: http.NoBody}, nil
+	})
+	for stream := range 2 {
+		_, err := p.GetCredentials(context.Background(), stream)
+		if !errors.Is(err, errTemporaryRequest) {
+			t.Fatalf("expected temporary rate limit, got %v", err)
+		}
+	}
+	if count != 1 || time.Until(p.retryAt) < 119*time.Second {
+		t.Fatalf("retry was not deferred: count=%d, until=%s", count, p.retryAt)
+	}
+}

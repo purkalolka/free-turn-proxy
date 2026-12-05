@@ -375,3 +375,22 @@ func TestNewDirectIgnoresLinks(t *testing.T) {
 		t.Fatalf("Total = %d, want 2", got)
 	}
 }
+
+func TestWatchLimitsRecoveryAfterConnectionDrops(t *testing.T) {
+	s := newTestSession(t, Options{ConnectTimeout: 60 * time.Millisecond, StatusInterval: time.Millisecond}, nil)
+	s.connected.Store(1)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.watch(ctx, cancel) }()
+	for s.Snapshot().Phase != PhaseConnected {
+		if ctx.Err() != nil {
+			t.Fatal("session did not report connected")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.connected.Store(0)
+	if err := <-done; !errors.Is(err, ErrConnectTimeout) {
+		t.Fatalf("watch after disconnect = %v, want ErrConnectTimeout", err)
+	}
+}
