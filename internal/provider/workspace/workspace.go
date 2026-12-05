@@ -59,7 +59,7 @@ func InviteCode(link string) (string, error) {
 	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, InviteHost) || u.User != nil {
 		return "", errors.New("VK WorkSpace: invalid guest link")
 	}
-	code, ok := strings.CutPrefix(u.Path, "/join/")
+	code, ok := strings.CutPrefix(u.EscapedPath(), "/join/")
 	if !ok || code == "" || strings.ContainsFunc(code, func(r rune) bool {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':

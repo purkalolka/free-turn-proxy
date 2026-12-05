@@ -12,11 +12,12 @@ import (
 
 // ClientJSON - JSON-схема конфигурации клиента (gomobile).
 type ClientJSON struct {
-	Peer     string `json:"peer"`
-	ClientID string `json:"clientId"`
-	SubURL   string `json:"subUrl"`
-	Provider string `json:"provider"`
-	Routes   bool   `json:"routes"`
+	Peer            string `json:"peer"`
+	DTLSFingerprint string `json:"dtlsFingerprint,omitempty"`
+	ClientID        string `json:"clientId"`
+	SubURL          string `json:"subUrl"`
+	Provider        string `json:"provider"`
+	Routes          bool   `json:"routes"`
 
 	TURN   turnJSON   `json:"turn"`
 	Proxy  proxyJSON  `json:"proxy"`
@@ -92,6 +93,7 @@ func PeekSubURLJSON(data []byte) string {
 // ParseClientJSON парсит JSON-конфигурацию клиента с опциональным overlayURI подписки.
 func ParseClientJSON(data []byte, overlayURI string) (*Client, error) {
 	dto := defaultClientJSON()
+	dto.Provider = ""
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&dto); err != nil {
@@ -99,6 +101,10 @@ func ParseClientJSON(data []byte, overlayURI string) (*Client, error) {
 	}
 
 	r := dto.toRaw()
+	r.ProviderExplicit = dto.Provider != ""
+	if !r.ProviderExplicit {
+		r.Provider = defaultRaw().Provider
+	}
 	if overlayURI != "" {
 		u, err := uri.Parse(overlayURI)
 		if err != nil {
@@ -162,11 +168,12 @@ func splitCSV(s string) []string {
 
 func clientJSONFromRaw(r raw) ClientJSON {
 	return ClientJSON{
-		Peer:     r.Peer,
-		ClientID: r.ClientID,
-		SubURL:   r.SubURL,
-		Provider: r.Provider,
-		Routes:   r.Routes,
+		Peer:            r.Peer,
+		DTLSFingerprint: r.DTLSFingerprint,
+		ClientID:        r.ClientID,
+		SubURL:          r.SubURL,
+		Provider:        r.Provider,
+		Routes:          r.Routes,
 		TURN: turnJSON{
 			N:         r.N,
 			Transport: r.Transport,
@@ -197,10 +204,11 @@ func clientJSONFromRaw(r raw) ClientJSON {
 
 func (j ClientJSON) toRaw() raw {
 	return raw{
-		Turn:   j.TURN.Host,
-		Port:   j.TURN.Port,
-		Listen: j.Proxy.Listen,
-		Peer:   j.Peer,
+		Turn:            j.TURN.Host,
+		Port:            j.TURN.Port,
+		Listen:          j.Proxy.Listen,
+		Peer:            j.Peer,
+		DTLSFingerprint: j.DTLSFingerprint,
 
 		Provider: j.Provider,
 		Links:    strings.Join(j.VK.Links, ","),

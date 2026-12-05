@@ -271,20 +271,18 @@ func (c *Conn) Unwrap(wire, dst []byte) (int, error) {
 	if len(dst) < len(wire)-overhead {
 		return 0, errors.New("rtpopus3:dst buffer too small")
 	}
-	nonce := wire[28:headerLen]
-	aad := wire[:headerLen]
-	ct := wire[headerLen:]
-	plain, err := c.state.aead.Open(dst[:0], nonce, ct, aad)
-	if err != nil {
-		return 0, fmt.Errorf("rtpopus3:AEAD open: %w", err)
-	}
-	return len(plain), nil
+	plain, err := c.open(wire, dst[:0])
+	return len(plain), err
 }
 
 func (c *Conn) UnwrapInPlace(wire []byte) ([]byte, error) {
 	if len(wire) < overhead {
 		return nil, errors.New("rtpopus3:packet too short")
 	}
+	return c.open(wire, wire[headerLen:headerLen])
+}
+
+func (c *Conn) open(wire, dst []byte) ([]byte, error) {
 	nonce := wire[28:headerLen]
 	aad := wire[:headerLen]
 	ct := wire[headerLen:]
@@ -294,13 +292,13 @@ func (c *Conn) UnwrapInPlace(wire []byte) ([]byte, error) {
 		return nil, errors.New("rtpopus3:replay or duplicate packet")
 	}
 
-	plain, err := c.state.aead.Open(ct[:0], nonce, ct, aad)
+	plain, err := c.state.aead.Open(dst, nonce, ct, aad)
 	if err != nil {
 		return nil, fmt.Errorf("rtpopus3:AEAD open: %w", err)
 	}
 
-	if c.replay != nil {
-		c.replay.Accept(ctr)
+	if c.replay != nil && !c.replay.Accept(ctr) {
+		return nil, errors.New("rtpopus3:replay or duplicate packet")
 	}
 	return plain, nil
 }

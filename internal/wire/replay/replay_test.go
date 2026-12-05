@@ -116,3 +116,20 @@ func TestFilterConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestConcurrentDuplicateAcceptedOnce(t *testing.T) {
+	filter := NewFilter()
+	results := make(chan bool, 32)
+	for range cap(results) {
+		go func() { results <- filter.Accept(42) }()
+	}
+	accepted := 0
+	for range cap(results) {
+		if <-results {
+			accepted++
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("duplicate accepted %d times", accepted)
+	}
+}

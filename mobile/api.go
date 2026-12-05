@@ -5,9 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/samosvalishe/free-turn-proxy/internal/captchasolver"
 	"math"
-	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,6 +127,13 @@ func clampToInt64(u uint64) int64 {
 // SetStateDir задаёт каталог состояния. На Android обязателен: app-uid не может писать в стандартные пути.
 func SetStateDir(path string) { statedir.SetDir(path) }
 
+func mobileVKSessionPaths() []string {
+	if runtime.GOOS == "android" {
+		return nil // Android persists sessions via its Keystore.
+	}
+	return vk.DefaultSessionPaths()
+}
+
 // SetVKSession сохраняет куки и User-Agent учётной записи VK и сразу передаёт их
 // в запущенную сессию, если она ожидает авторизацию.
 func SetVKSession(cookies, userAgent string) error {
@@ -148,7 +154,7 @@ func SetVKSession(cookies, userAgent string) error {
 	if acc != nil {
 		return acc.SetSession(parsed.Cookies, parsed.UserAgent)
 	}
-	if !vk.SaveSession(vk.DefaultSessionPaths(), parsed) {
+	if paths := mobileVKSessionPaths(); len(paths) > 0 && !vk.SaveSession(paths, parsed) {
 		coreLog().Warnf("[VK Auth] Failed to persist VK session to state dir")
 	}
 	return nil
@@ -172,7 +178,7 @@ func ClearVKSession() error {
 	if acc != nil {
 		return acc.ClearSession()
 	}
-	return vk.ClearSession(vk.DefaultSessionPaths())
+	return vk.ClearSession(mobileVKSessionPaths())
 }
 
 // HasVKSession сообщает, доступна ли сохранённая сессия VK.
@@ -193,7 +199,7 @@ func GetVKCookies() string {
 	if cached != "" {
 		return cached
 	}
-	if s, ok := vk.LoadSession(vk.DefaultSessionPaths()); ok {
+	if s, ok := vk.LoadSession(mobileVKSessionPaths()); ok {
 		return s.Cookies
 	}
 	return ""
@@ -206,7 +212,7 @@ func loadMobileVKSession() (vk.SessionData, uint64) {
 	if s.Cookies != "" {
 		return s, gen
 	}
-	if loaded, ok := vk.LoadSession(vk.DefaultSessionPaths()); ok {
+	if loaded, ok := vk.LoadSession(mobileVKSessionPaths()); ok {
 		vkSessionMu.Lock()
 		if vkSession.Cookies == "" {
 			vkSession = loaded
@@ -414,7 +420,7 @@ func buildMobileVKAccount(cfg *config.Client, logger *sinkLogger) (*vk.Account, 
 	acc = vk.NewAccount(vk.AccountConfig{
 		Platform:        string(cfg.VK.Platform),
 		FingerprintSeed: cfg.ClientID,
-		StatePaths:      vk.DefaultSessionPaths(),
+		StatePaths:      mobileVKSessionPaths(),
 		Initial:         initial,
 		WaitForAuth:     currentSink() != nil,
 		OnAuthRequired: func() {
@@ -478,11 +484,6 @@ func startLocked(configJSON string, tunFD int, withTunnel bool) error {
 		Logger:    logger,
 		Observer:  observer{},
 		VKAccount: vkAccount,
-		WorkspaceCaptcha: func(dialer net.Dialer) captchasolver.Solver {
-			return captchasolver.New(dialer, string(cfg.VK.Platform), cfg.ClientID, logger,
-				func(url string) { emitCaptcha(url, false) },
-				func() { emitCaptcha("", false) })
-		},
 		Options: session.Options{
 			// Сеть и квота TURN восстанавливаются дольше 15 с; остановку решает пользователь.
 			Traffic: true,

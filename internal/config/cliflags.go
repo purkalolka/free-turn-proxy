@@ -82,6 +82,11 @@ func ParseClient(args []string, errOut io.Writer) (*Client, error) {
 		r.applyURI(u)
 	}
 
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "provider" {
+			r.ProviderExplicit = true
+		}
+	})
 	c, err := assemble(r)
 	if err != nil {
 		return nil, err

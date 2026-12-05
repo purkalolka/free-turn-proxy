@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -135,5 +136,27 @@ func TestRejectedConfirmationStopsWithoutLoop(t *testing.T) {
 	err := p.postJSON(context.Background(), "guest invitation", "rapi/auth/guest", map[string]any{"reqId": "same-operation"}, &reply)
 	if err == nil || requests != 2 || solves != 1 {
 		t.Fatalf("retry was not bounded: requests=%d solver=%d err=%v", requests, solves, err)
+	}
+}
+
+func TestCaptchaWithoutInteractiveHandlerStopsConnection(t *testing.T) {
+	p, err := New("https://calls.myteam.mail.ru/join/fixture", net.Dialer{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	p.client.Transport = challengeTransport(func(*http.Request) (*http.Response, error) {
+		requests++
+		body := `{"error":{"error_code":14,"captcha_sid":"fixture"}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	for stream := range 2 {
+		_, err := p.GetCredentials(context.Background(), stream)
+		if !errors.Is(err, ErrCaptchaRequired) {
+			t.Fatalf("expected CAPTCHA_REQUIRED, got %v", err)
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("unexpected requests after CAPTCHA: %d", requests)
 	}
 }

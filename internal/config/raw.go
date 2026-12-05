@@ -20,9 +20,10 @@ type raw struct {
 	Listen string
 	Peer   string
 
-	Provider string
-	Link     string
-	Links    string
+	Provider         string
+	ProviderExplicit bool
+	Link             string
+	Links            string
 
 	N              int
 	StreamsPerCred int
@@ -57,6 +58,7 @@ type raw struct {
 // applyURI применяет параметры freeturn:// поверх raw-опций.
 func (r *raw) applyURI(u *uri.Config) {
 	override(&r.Provider, u.Provider)
+	r.ProviderExplicit = r.ProviderExplicit || u.Provider != ""
 	override(&r.Transport, u.Transport)
 	override(&r.Mode, u.Mode)
 	r.Bond = r.Bond || u.Bond
@@ -139,6 +141,9 @@ func assemble(r raw) (*Client, error) {
 	links := normalizeVKLinks(r.Links, r.Link)
 	providerName := r.Provider
 	if providerName == ProviderVK && slices.ContainsFunc(links, workspace.IsInvite) {
+		if r.ProviderExplicit || slices.ContainsFunc(links, func(link string) bool { return !workspace.IsInvite(link) }) {
+			return nil, fmt.Errorf("INVALID_LINK: VK Calls and VK WorkSpace links require matching providers")
+		}
 		providerName = ProviderWorkspace
 	}
 

@@ -7,12 +7,18 @@ import (
 
 	"github.com/samosvalishe/free-turn-proxy/internal/provider/workspace"
 	"github.com/samosvalishe/free-turn-proxy/internal/proxy/bond"
+	"github.com/samosvalishe/free-turn-proxy/internal/transport/dtlsdial"
 	"github.com/samosvalishe/free-turn-proxy/internal/transport/kcpmux"
 	"github.com/samosvalishe/free-turn-proxy/internal/tunnel"
 )
 
 // Validate проверяет валидность конфигурации Client.
 func Validate(c *Client) error {
+	if c != nil && c.DTLSFingerprint != "" {
+		if _, err := dtlsdial.NormalizeFingerprint(c.DTLSFingerprint); err != nil {
+			return fmt.Errorf("invalid DTLS certificate pin: %w", err)
+		}
+	}
 	if c == nil {
 		return errors.New("nil client config")
 	}
@@ -145,6 +151,9 @@ func validateTunnel(t TunnelOpts, mode ProxyMode) error {
 func ValidateServer(s *Server) error {
 	if s == nil {
 		return errors.New("nil server config")
+	}
+	if (s.CertFile == "") != (s.KeyFile == "") {
+		return errors.New("-cert-file and -key-file must be set together")
 	}
 	if s.Proxy.Connect == "" {
 		return errors.New("server address is required")

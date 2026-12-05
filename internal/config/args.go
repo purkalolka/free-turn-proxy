@@ -21,6 +21,7 @@ func ClientArgs(c *Client) []string {
 	}
 
 	args = append(args, "-peer", c.Proxy.Peer)
+	addIf(c.DTLSFingerprint != "", "-dtls-fingerprint", c.DTLSFingerprint)
 	addIf(len(c.VK.Links) > 0, "-links", strings.Join(c.VK.Links, ","))
 	addIf(c.Provider.Name != def.Provider.Name, "-provider", c.Provider.Name)
 	addIf(c.Proxy.Listen != def.Proxy.Listen, "-listen", c.Proxy.Listen)

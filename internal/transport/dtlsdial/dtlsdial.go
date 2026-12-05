@@ -61,12 +61,19 @@ func NormalizeFingerprint(fp string) (string, error) {
 // LoadOrGenerateCert загружает существующий X.509 сертификат и ключ из файлов
 // либо генерирует новый и сохраняет его на диск с правами 0600.
 func LoadOrGenerateCert(certPath, keyPath string) (tls.Certificate, error) {
-	if certPath != "" && keyPath != "" {
-		if _, err := os.Stat(certPath); err == nil {
-			if _, kerr := os.Stat(keyPath); kerr == nil {
-				return tls.LoadX509KeyPair(certPath, keyPath)
-			}
-		}
+	if certPath == "" || keyPath == "" {
+		return tls.Certificate{}, errors.New("dtlsdial: both certificate and key paths are required")
+	}
+	if certPath == keyPath {
+		return tls.Certificate{}, errors.New("dtlsdial: certificate and key paths must differ")
+	}
+	_, certErr := os.Stat(certPath)
+	_, keyErr := os.Stat(keyPath)
+	if certErr == nil && keyErr == nil {
+		return tls.LoadX509KeyPair(certPath, keyPath)
+	}
+	if !errors.Is(certErr, os.ErrNotExist) || !errors.Is(keyErr, os.ErrNotExist) {
+		return tls.Certificate{}, fmt.Errorf("dtlsdial: existing or inaccessible certificate pair: %w", errors.Join(certErr, keyErr))
 	}
 
 	cert, err := GenerateSelfSignedCert()
@@ -74,10 +81,8 @@ func LoadOrGenerateCert(certPath, keyPath string) (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 
-	if certPath != "" && keyPath != "" {
-		if err := saveCertAndKey(cert, certPath, keyPath); err != nil {
-			return cert, fmt.Errorf("dtlsdial: save cert and key: %w", err)
-		}
+	if err := saveCertAndKey(cert, certPath, keyPath); err != nil {
+		return tls.Certificate{}, fmt.Errorf("dtlsdial: save cert and key: %w", err)
 	}
 	return cert, nil
 }
@@ -165,7 +170,7 @@ func (d *Dialer) Dial(ctx context.Context, pc net.PacketConn, peer *net.UDPAddr)
 			}
 			gotFP := RawCertificateFingerprint(rawCerts[0])
 			if !strings.EqualFold(gotFP, expectedFP) {
-				return fmt.Errorf("dtlsdial: peer certificate fingerprint mismatch (got sha256:%s, expected sha256:%s)", gotFP, expectedFP)
+				return fmt.Errorf("CERTIFICATE_PIN_MISMATCH: peer certificate fingerprint mismatch (got sha256:%s, expected sha256:%s)", gotFP, expectedFP)
 			}
 			return nil
 		}

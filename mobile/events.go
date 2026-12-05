@@ -64,7 +64,7 @@ type observer struct{}
 
 func (observer) OnPhase(phase session.Phase, streams, total int, errMsg string) {
 	if s := currentSink(); s != nil {
-		s.OnState(string(phase), streams, total, errMsg)
+		s.OnState(string(phase), streams, total, logx.Redact(errMsg))
 	}
 }
 
@@ -77,7 +77,7 @@ type sinkLogger struct {
 }
 
 func (l *sinkLogger) write(level, format string, v ...any) {
-	msg := fmt.Sprintf(format, v...)
+	msg := logx.Redact(fmt.Sprintf(format, v...))
 	now := time.Now()
 	if !logBufOff.Load() {
 		l.buf.append(now.Format("15:04:05") + " [" + level + "] " + msg)

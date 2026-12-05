@@ -1,6 +1,7 @@
 package config
 
 import (
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -147,5 +148,16 @@ func TestApplyURIIgnoresZeroValues(t *testing.T) {
 
 	if r.N != 5 || r.StreamsPerCred != 3 {
 		t.Errorf("empty URI must not reset fields: %+v", r)
+	}
+}
+
+func TestExplicitVKProviderRejectsWorkspaceInvite(t *testing.T) {
+	_, err := ParseClient([]string{
+		"-peer", "192.0.2.1:56000",
+		"-provider", "vk",
+		"-links", "https://calls.myteam.mail.ru/join/fixture",
+	}, io.Discard)
+	if err == nil {
+		t.Fatal("explicit VK provider was changed to WorkSpace")
 	}
 }

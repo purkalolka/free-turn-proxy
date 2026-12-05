@@ -160,6 +160,9 @@ func (p *Provider) postJSON(ctx context.Context, label, path string, request any
 	return p.post(ctx, label, workspaceAPI+path, "application/json", string(body), response)
 }
 
+// ErrCaptchaRequired indicates that the provider requires an interactive check.
+var ErrCaptchaRequired = errors.New("CAPTCHA_REQUIRED: VK WorkSpace requires an interactive verification")
+
 func (p *Provider) post(ctx context.Context, label, endpoint, contentType, body string, response any) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		raw, err := p.exchange(ctx, label, endpoint, contentType, body)
@@ -177,7 +180,7 @@ func (p *Provider) post(ctx context.Context, label, endpoint, contentType, body 
 			return errors.New("CAPTCHA confirmation was rejected")
 		}
 		if p.solver == nil {
-			return errors.New("automatic CAPTCHA handler is unavailable")
+			return ErrCaptchaRequired
 		}
 		token, err := p.solver(ctx, challenge)
 		if err != nil {

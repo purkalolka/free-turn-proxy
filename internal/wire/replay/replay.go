@@ -27,6 +27,10 @@ func (f *Filter) Check(seq uint64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	return f.canAccept(seq)
+}
+
+func (f *Filter) canAccept(seq uint64) bool {
 	if !f.started {
 		return true
 	}
@@ -48,16 +52,19 @@ func (f *Filter) Check(seq uint64) bool {
 }
 
 // Accept регистрирует seq в окне ПОСЛЕ успешной расшифровки и проверки аутентичности AEAD.
-func (f *Filter) Accept(seq uint64) {
+func (f *Filter) Accept(seq uint64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.canAccept(seq) {
+		return false
+	}
 
 	if !f.started {
 		f.started = true
 		f.lastSeq = seq
 		f.bitmap[0] = 1
 		f.bitmap[1] = 0
-		return
+		return true
 	}
 
 	if seq > f.lastSeq {
@@ -70,15 +77,14 @@ func (f *Filter) Accept(seq uint64) {
 			f.bitmap[0] |= 1
 		}
 		f.lastSeq = seq
-		return
+		return true
 	}
 
 	diff := f.lastSeq - seq
-	if diff < WindowSize {
-		word := diff / 64
-		bit := diff % 64
-		f.bitmap[word] |= (uint64(1) << bit)
-	}
+	word := diff / 64
+	bit := diff % 64
+	f.bitmap[word] |= uint64(1) << bit
+	return true
 }
 
 // shift сдвигает 128-битную маску [2]uint64 влево на diff бит.
