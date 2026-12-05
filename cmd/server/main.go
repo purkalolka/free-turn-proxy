@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -97,10 +98,17 @@ func main() {
 }
 
 func listen(cfg *config.Server, addr *net.UDPAddr, logger logx.Logger) (net.Listener, error) {
-	certificate, err := dtlsdial.GenerateSelfSignedCert()
+	var certificate tls.Certificate
+	var err error
+	if cfg.CertFile != "" {
+		certificate, err = dtlsdial.LoadOrGenerateCert(cfg.CertFile, cfg.KeyFile)
+	} else {
+		certificate, err = dtlsdial.GenerateSelfSignedCert()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("self-signed cert: %w", err)
 	}
+	logger.Infof("DTLS certificate fingerprint: sha256:%s", dtlsdial.CertificateFingerprint(certificate))
 	dtlsOpts := []dtls.ServerOption{
 		dtls.WithCertificates(certificate),
 		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),

@@ -32,6 +32,7 @@ type Config struct {
 	Comment        string
 	VKLink         string
 	WGConf         string
+	Fingerprint    string
 }
 
 // wire - JSON-схема freeturn:// ссылок.
@@ -55,6 +56,7 @@ type wire struct {
 	Name           string `json:"name,omitempty"`
 	VK             string `json:"vk,omitempty"`
 	WGConf         string `json:"wg,omitempty"`
+	Fingerprint    string `json:"fp,omitempty"`
 }
 
 // Parse разбирает строку freeturn://<base64url(json)>.
@@ -106,6 +108,7 @@ func Parse(s string) (*Config, error) {
 		Comment:        w.Name,
 		VKLink:         w.VK,
 		WGConf:         w.WGConf,
+		Fingerprint:    w.Fingerprint,
 	}, nil
 }
 
@@ -128,6 +131,7 @@ func (c *Config) String() string {
 		Name:           c.Comment,
 		VK:             c.VKLink,
 		WGConf:         c.WGConf,
+		Fingerprint:    c.Fingerprint,
 	}
 	if c.ObfProfile != "" && c.ObfProfile != "none" {
 		w.Obf = c.ObfProfile

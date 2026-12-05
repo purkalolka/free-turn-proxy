@@ -492,8 +492,9 @@ func (s *Session) relayUDP(ctx context.Context, auth udprelay.AuthHandler, dial 
 	}
 
 	dialer := &dtlsdial.Dialer{
-		HandshakeTimeout: s.opts.UDPHandshakeTimeout,
-		HandshakeSem:     make(chan struct{}, s.opts.HandshakeConcurrency),
+		HandshakeTimeout:    s.opts.UDPHandshakeTimeout,
+		HandshakeSem:        make(chan struct{}, s.opts.HandshakeConcurrency),
+		ExpectedFingerprint: s.cfg.DTLSFingerprint,
 	}
 	params := &udprelay.Params{
 		Dial:         dial,
@@ -509,8 +510,9 @@ func (s *Session) relayUDP(ctx context.Context, auth udprelay.AuthHandler, dial 
 func (s *Session) relayTCP(ctx context.Context, auth udprelay.AuthHandler, dial udprelay.DialFunc, peer *net.UDPAddr, routeCallback func(net.IP)) error {
 	deps := &tcprelay.Deps{
 		DTLSDialer: &dtlsdial.Dialer{
-			HandshakeTimeout: s.opts.TCPHandshakeTimeout,
-			HandshakeSem:     make(chan struct{}, s.opts.HandshakeConcurrency),
+			HandshakeTimeout:    s.opts.TCPHandshakeTimeout,
+			HandshakeSem:        make(chan struct{}, s.opts.HandshakeConcurrency),
+			ExpectedFingerprint: s.cfg.DTLSFingerprint,
 		},
 		Auth:             auth,
 		Log:              s.deps.Logger,
