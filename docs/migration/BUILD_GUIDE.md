@@ -37,3 +37,5 @@ bats scripts/tests/install.bats
 git push -u origin migration/core-5.1-mvp
 gh pr create --base main --head migration/core-5.1-mvp
 ```
+
+Gomobile сохраняет абсолютный путь checkout в метаданных Go библиотеки. Для побайтового сравнения AAR повторяйте сборку с тем же путём checkout и теми же версиями инструментов. Побайтовое совпадение подтверждено повторной локальной сборкой из одного каталога.

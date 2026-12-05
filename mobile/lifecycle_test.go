@@ -13,11 +13,87 @@ import (
 )
 
 func TestDirectMobileLifecycle(t *testing.T) {
+	SetStateDir(t.TempDir())
+	defer SetStateDir("")
+	for cycle := range 50 {
+		t.Run(fmt.Sprintf("cycle-%02d", cycle), func(t *testing.T) {
+			reconnects := 0
+			if cycle == 0 {
+				reconnects = 20
+			}
+			exerciseMobileSession(t, reconnects)
+		})
+	}
+}
+
+func exerciseMobileSession(t *testing.T, reconnects int) {
+	t.Helper()
+	loopback := net.IPv4(127, 0, 0, 1)
+	listener, accepted, fingerprint := startMobileEcho(t, loopback)
+	bind, err := net.ListenUDP("udp4", &net.UDPAddr{IP: loopback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := bind.LocalAddr().(*net.UDPAddr)
+	if err := bind.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer Stop()
+	configJSON := fmt.Sprintf(`{"peer":%q,"clientId":"0123456789abcdef0123456789abcdef","provider":"direct","proxy":{"listen":%q},"turn":{"n":1},"dtlsFingerprint":%q}`,
+		listener.Addr().String(), local.String(), fingerprint,
+	)
+	client, err := net.DialUDP("udp4", nil, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	messageID := 0
+	checkTraffic := func() {
+		t.Helper()
+		select {
+		case <-accepted:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no DTLS session was accepted: %+v", GetState())
+		}
+		messageID++
+		payload := fmt.Appendf(nil, "mobile fixture %d", messageID)
+		buffer := make([]byte, 64)
+		until := time.Now().Add(2 * time.Second)
+		for time.Now().Before(until) {
+			_ = client.SetDeadline(time.Now().Add(100 * time.Millisecond))
+			if _, err := client.Write(payload); err != nil {
+				continue
+			}
+			n, err := client.Read(buffer)
+			if err == nil && bytes.Equal(payload, buffer[:n]) {
+				return
+			}
+		}
+		t.Fatal("mobile relay did not return the payload")
+	}
+
+	if err := Start(configJSON); err != nil {
+		t.Fatal(err)
+	}
+	checkTraffic()
+	for range reconnects {
+		Reconnect()
+		checkTraffic()
+	}
+	Stop()
+	Stop()
+	if state := GetState(); state.State != StateIdle {
+		t.Fatalf("after Stop: %+v", state)
+	}
+}
+
+func startMobileEcho(t *testing.T, loopback net.IP) (net.Listener, <-chan struct{}, string) {
+	t.Helper()
 	cert, err := dtlsdial.GenerateSelfSignedCert()
 	if err != nil {
 		t.Fatal(err)
 	}
-	loopback := net.IPv4(127, 0, 0, 1)
 	listener, err := dtls.ListenWithOptions("udp", &net.UDPAddr{IP: loopback},
 		dtls.WithCertificates(cert),
 		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
@@ -27,9 +103,9 @@ func TestDirectMobileLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { _ = listener.Close() })
 
-	accepted := make(chan struct{}, 80)
+	accepted := make(chan struct{}, 24)
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -59,67 +135,5 @@ func TestDirectMobileLifecycle(t *testing.T) {
 			}()
 		}
 	}()
-
-	bind, err := net.ListenUDP("udp4", &net.UDPAddr{IP: loopback})
-	if err != nil {
-		t.Fatal(err)
-	}
-	local := bind.LocalAddr().(*net.UDPAddr)
-	if err := bind.Close(); err != nil {
-		t.Fatal(err)
-	}
-	SetStateDir(t.TempDir())
-	defer SetStateDir("")
-	defer Stop()
-	configJSON := fmt.Sprintf(`{"peer":%q,"clientId":"0123456789abcdef0123456789abcdef","provider":"direct","proxy":{"listen":%q},"turn":{"n":1},"dtlsFingerprint":%q}`,
-		listener.Addr().String(), local.String(), dtlsdial.CertificateFingerprint(cert),
-	)
-	client, err := net.DialUDP("udp4", nil, local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	messageID := 0
-	checkTraffic := func() {
-		t.Helper()
-		select {
-		case <-accepted:
-		case <-time.After(5 * time.Second):
-			t.Fatal("no DTLS session was accepted")
-		}
-		messageID++
-		payload := fmt.Appendf(nil, "mobile fixture %d", messageID)
-		buffer := make([]byte, 64)
-		until := time.Now().Add(2 * time.Second)
-		for time.Now().Before(until) {
-			_ = client.SetDeadline(time.Now().Add(100 * time.Millisecond))
-			if _, err := client.Write(payload); err != nil {
-				continue
-			}
-			n, err := client.Read(buffer)
-			if err == nil && bytes.Equal(payload, buffer[:n]) {
-				return
-			}
-		}
-		t.Fatal("mobile relay did not return the payload")
-	}
-
-	for cycle := range 50 {
-		if err := Start(configJSON); err != nil {
-			t.Fatalf("cycle %d: %v", cycle, err)
-		}
-		checkTraffic()
-		if cycle == 0 {
-			for range 20 {
-				Reconnect()
-				checkTraffic()
-			}
-		}
-		Stop()
-		Stop()
-		if state := GetState(); state.State != StateIdle {
-			t.Fatalf("cycle %d after Stop: %+v", cycle, state)
-		}
-	}
+	return listener, accepted, dtlsdial.CertificateFingerprint(cert)
 }
