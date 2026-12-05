@@ -6,6 +6,10 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-green?style=flat-square&labelColor=0D1117)
 </div>
 
+## Миграция 5.1.0-p1
+
+[Сборка](docs/migration/BUILD_GUIDE.md) · [Совместимость и откат](docs/migration/SERVER_COMPATIBILITY.md) · [Безопасность](docs/migration/SECURITY_REVIEW.md)
+
 ## О проекте
 
 **Free Turn Proxy** - универсальный прокси-туннель для инкапсуляции UDP/TCP трафика поверх протокола TURN. Клиент извлекает временные TURN-учётки из ссылок на WebRTC-звонки и прозрачно маршрутизирует ваш VPN-трафик (WireGuard, AmneziaWG, Xray/VLESS) до сервера на VPS, используя DTLS и механизмы маскировки пакетов.
