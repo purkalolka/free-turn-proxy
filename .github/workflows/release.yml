@@ -142,6 +142,7 @@ jobs:
 
   notify-telegram:
     name: Telegram announce
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     needs: goreleaser
     steps:
